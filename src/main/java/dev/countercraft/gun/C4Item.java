@@ -14,10 +14,10 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.Item;
 
 /**
- * CS2's C4 (a test for a future PvE mode: {@code /cc give beta c4} with {@code /beta test_c4 1} only). It lives in the
- * C4 slot of the CS hotbar (key 5). Holding attack (mouse 1) with it out, standing on the
- * ground, plants it in {@link #PLANT_TICKS} ({@link PlantedC4}): CS2's plant clip plays and the player can't move; letting
- * go, leaving the ground or switching away stops. The client asks ({@code C4ActionPayload}), the server times it.
+ * CS2's C4: crafted in survival and hardcore (copper, redstone, slime, TNT, iron and a clock), from the creative tab, or
+ * {@code /cc give c4}. It lives in the C4 slot of the CS hotbar (key 5). Holding attack (mouse 1) with it out,
+ * starting on the ground ({@link #mayPlantHere}), plants it in {@link #PLANT_TICKS} ({@link PlantedC4}): CS2's plant clip
+ * plays and the player can't move; letting go or switching away stops (being knocked about doesn't). The client asks ({@code C4ActionPayload}), the server times it.
  */
 public class C4Item extends Item implements CsWeapon {
 	/** How long planting takes: not measured in CS2 (its plant clip is 4 s; the bomb is down before it ends). */
@@ -31,18 +31,13 @@ public class C4Item extends Item implements CsWeapon {
 			AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL);
 	/** Players planting: when they started (game time). */
 	private static final Map<UUID, Long> PLANTING = new ConcurrentHashMap<>();
+	/** A plant let go of (or switched away from) before the bomb is down: no new one for this long (no spamming it). */
+	public static final int CANCEL_COOLDOWN_TICKS = 40;
+	/** Players who cancelled a plant: the game time they may plant again (a little sooner than the client's own wait). */
+	private static final Map<UUID, Long> COOLDOWN = new ConcurrentHashMap<>();
 
 	public C4Item(Properties properties) {
 		super(properties);
-	}
-
-	/** The C4 test is off ({@code /beta test_c4 0}): no C4s in this world (a vanilla /give, a chest). */
-	@Override
-	public void inventoryTick(net.minecraft.world.item.ItemStack stack, ServerLevel level, net.minecraft.world.entity.Entity owner,
-			net.minecraft.world.entity.EquipmentSlot slot) {
-		if (!CsInventory.c4Test(level)) {
-			stack.setCount(0);
-		}
 	}
 
 	@Override
@@ -57,31 +52,59 @@ public class C4Item extends Item implements CsWeapon {
 
 	/** Holding the C4 out of its CS slot. */
 	private static boolean holding(ServerPlayer p) {
-		return p.isAlive() && !p.isSpectator() && CsInventory.active(p) && p.getInventory().getSelectedSlot() == CsInventory.C4
+		return p.isAlive() && !p.isSpectator() && CsInventory.active(p) && CsInventory.heldSlot(p) == CsInventory.C4
 				&& CsInventory.of(p).get(CsInventory.C4).getItem() instanceof C4Item;
 	}
 
-	/** Attack pressed with the C4 out: start planting (on the ground only). */
+	/**
+	 * Where a plant can start: on the ground, in water (a bomb planted there shorts out), or with ground just under
+	 * the feet (walking over a slab, a little knockback). Once it's started only letting go stops it: knocked about by
+	 * mobs, the planter keeps planting, and the bomb goes down on the ground under them.
+	 */
+	public static boolean mayPlantHere(net.minecraft.world.entity.Entity p) {
+		if (p.onGround() || p.isInWater()) {
+			return true;
+		}
+		var hit = p.level().clip(new net.minecraft.world.level.ClipContext(p.position(), p.position().add(0, -1.5, 0),
+				net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE, p));
+		return hit.getType() != net.minecraft.world.phys.HitResult.Type.MISS;
+	}
+
+	/** Attack pressed with the C4 out: start planting (on the ground, or in water). */
 	public static void startPlanting(ServerPlayer p) {
-		if (!holding(p) || PLANTING.containsKey(p.getUUID())) {
+		if (!holding(p) || PLANTING.containsKey(p.getUUID()) || p.level().getGameTime() < COOLDOWN.getOrDefault(p.getUUID(), 0L)) {
 			return;
 		}
-		if (!p.onGround()) {
+		COOLDOWN.remove(p.getUUID());
+		if (!mayPlantHere(p)) {
 			p.sendSystemMessage(Component.literal(ON_GROUND), true);
 			return;
 		}
+		if (dev.countercraft.retakes.Match.mayNotPlantHere(p)) {
+			return; // Minecraft Retakes: at the bomb site only (it says so)
+		}
 		PLANTING.put(p.getUUID(), p.level().getGameTime());
 		p.getAttribute(Attributes.MOVEMENT_SPEED).addOrUpdateTransientModifier(ROOTED);
+		dev.countercraft.Radio.planting(p); // a T says so; everyone sees it in chat
 		// third person: CS2's agent graph's own plant action (its plant clip is 4 s)
 		dev.countercraft.AgentAnims.broadcast(p, "action_c4_plant", "", 4f);
 	}
 
-	/** Attack let go (or anything else that stops it). */
+	/** Attack let go (or anything else that stops it before the bomb is down): the cooldown starts. */
 	public static void stopPlanting(ServerPlayer p) {
-		if (PLANTING.remove(p.getUUID()) != null) {
-			p.getAttribute(Attributes.MOVEMENT_SPEED).removeModifier(ROOTED.id());
-			dev.countercraft.AgentAnims.broadcast(p, "action_reset", "", 0f);
+		if (release(p)) {
+			COOLDOWN.put(p.getUUID(), p.level().getGameTime() + CANCEL_COOLDOWN_TICKS - 2);
 		}
+	}
+
+	/** Planting over (cancelled or done): true if they were planting. */
+	private static boolean release(ServerPlayer p) {
+		if (PLANTING.remove(p.getUUID()) == null) {
+			return false;
+		}
+		p.getAttribute(Attributes.MOVEMENT_SPEED).removeModifier(ROOTED.id());
+		dev.countercraft.AgentAnims.broadcast(p, "action_reset", "", 0f);
+		return true;
 	}
 
 	/** Every server tick: planting goes on while they hold it on the ground; done, the bomb is down. */
@@ -92,12 +115,12 @@ public class C4Item extends Item implements CsWeapon {
 				PLANTING.remove(e.getKey());
 				continue;
 			}
-			if (!holding(p) || !p.onGround()) {
+			if (!holding(p)) {
 				stopPlanting(p);
 				continue;
 			}
 			if (p.level().getGameTime() - e.getValue() >= PLANT_TICKS) {
-				stopPlanting(p);
+				release(p);
 				CsInventory.of(p).items.set(CsInventory.C4, net.minecraft.world.item.ItemStack.EMPTY);
 				CsInventory.markDirty(p);
 				PlantedC4.plant((ServerLevel) p.level(), p);

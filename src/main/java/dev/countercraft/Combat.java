@@ -26,6 +26,8 @@ import net.minecraft.world.phys.Vec3;
  * <li>Armor, for mobs only: a mob wearing an iron or diamond helmet counts as wearing CS2 kevlar + helmet (100 armor).
  * Damage then follows CS2: health takes damage x armorRatio / 2, armor takes half of the rest (if the armor can't
  * absorb that, the remainder goes to health); every hit group but the legs is armored.</li>
+ * <li>Kevlar against Minecraft's damage (CS2's own goes around Minecraft armor): a player's kevlar is Minecraft armor
+ * too ({@link #kevlarTick}), and is worn down by what it takes ({@link #wearKevlar}).</li>
  * <li>Hit / kill feedback sounds: who hit what, where, lethal or not, armored or not ({@link HitSoundPayload}).</li>
  * <li>The kill feed: the last CS weapon hit on each victim (with headshot / no-scope / through smoke / blind / in-air)
  * becomes a {@link KillFeedPayload} when it dies; other deaths of players, and anything a player kills, too.</li>
@@ -48,8 +50,13 @@ public final class Combat {
 	private static final Map<UUID, Float> ARMOR = new ConcurrentHashMap<>();
 	/** Players who bought a helmet (Kevlar + Helmet); mobs with armor always have one. */
 	private static final java.util.Set<UUID> HELMET = ConcurrentHashMap.newKeySet();
-	/** Players carrying a defuse kit (no bomb yet: kept for later). */
-	private static final java.util.Set<UUID> DEFUSER = ConcurrentHashMap.newKeySet();
+	/**
+	 * Carrying a defuse kit: saved with the player, so it stays until they die (kept through death too with
+	 * keep_inventory: the death hook takes it otherwise).
+	 */
+	private static final net.fabricmc.fabric.api.attachment.v1.AttachmentType<Boolean> DEFUSE_KIT =
+			net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry.<Boolean>builder().persistent(com.mojang.serialization.Codec.BOOL).copyOnDeath()
+					.buildAndRegister(CounterCraft.id("defuse_kit"));
 	private static final Map<UUID, Long> BLIND_UNTIL = new ConcurrentHashMap<>();
 
 	/** A player's CS2 armor as their own HUD shows it (armor 0-100, helmet). */
@@ -87,11 +94,76 @@ public final class Combat {
 	private static final Map<UUID, Long> NO_FALL_UNTIL = new java.util.concurrent.ConcurrentHashMap<>();
 	private static final long NO_FALL_TICKS = 5 * 20;
 
+	/**
+	 * Kevlar as Minecraft armor (user, 2026-10-21): a little under iron's, the vest 5 to an iron chestplate's 6 and
+	 * vest and helmet 7 to iron's 8 (Minecraft counts whole armor points, rounding the sum down); over a Minecraft
+	 * chestplate / helmet worn there, that piece's armor and toughness +25% instead. Our numbers but the 25%.
+	 */
+	private static final double VEST_ARMOR = 5.5;
+	private static final double HELMET_ARMOR = 1.5;
+	private static final double BOOST = 0.25;
+	private static final net.minecraft.resources.Identifier KEVLAR_ID = CounterCraft.id("kevlar");
+
 	public static void init() {
+		net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(Combat::kevlarTick);
 		net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
 			Long until = NO_FALL_UNTIL.get(entity.getUUID());
 			return until == null || !source.is(net.minecraft.tags.DamageTypeTags.IS_FALL) || entity.level().getGameTime() >= until;
 		});
+	}
+
+	/** Every tick: each player's kevlar and helmet as Minecraft armor points (none once the kevlar's armor is gone). */
+	private static void kevlarTick(net.minecraft.server.MinecraftServer server) {
+		for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+			boolean vest = ARMOR.getOrDefault(p.getUUID(), 0f) > 0f;
+			double[] chest = vest ? piece(p, EquipmentSlot.CHEST, VEST_ARMOR) : new double[2];
+			double[] head = vest && HELMET.contains(p.getUUID()) ? piece(p, EquipmentSlot.HEAD, HELMET_ARMOR) : new double[2];
+			setKevlar(p, net.minecraft.world.entity.ai.attributes.Attributes.ARMOR, chest[0] + head[0]);
+			setKevlar(p, net.minecraft.world.entity.ai.attributes.Attributes.ARMOR_TOUGHNESS, chest[1] + head[1]);
+		}
+	}
+
+	/** Kevlar on this slot: armor and toughness of its own, or a quarter more of the Minecraft piece worn there. */
+	private static double[] piece(ServerPlayer p, EquipmentSlot slot, double own) {
+		var mods = p.getItemBySlot(slot).getOrDefault(net.minecraft.core.component.DataComponents.ATTRIBUTE_MODIFIERS,
+				net.minecraft.world.item.component.ItemAttributeModifiers.EMPTY);
+		double armor = mods.compute(net.minecraft.world.entity.ai.attributes.Attributes.ARMOR, 0, slot);
+		return armor > 0 ? new double[] {armor * BOOST, mods.compute(net.minecraft.world.entity.ai.attributes.Attributes.ARMOR_TOUGHNESS, 0, slot) * BOOST}
+				: new double[] {own, 0};
+	}
+
+	private static void setKevlar(ServerPlayer p, net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> attribute, double value) {
+		var inst = p.getAttribute(attribute);
+		if (inst == null) {
+			return;
+		}
+		var have = inst.getModifier(KEVLAR_ID);
+		if (value <= 0) {
+			if (have != null) {
+				inst.removeModifier(KEVLAR_ID);
+			}
+		} else if (have == null || have.amount() != value) {
+			inst.addOrUpdateTransientModifier(new net.minecraft.world.entity.ai.attributes.AttributeModifier(KEVLAR_ID, value,
+					net.minecraft.world.entity.ai.attributes.AttributeModifier.Operation.ADD_VALUE));
+		}
+	}
+
+	/**
+	 * Minecraft damage that armor takes (Player.hurtArmor): kevlar loses what a worn armor piece loses in durability,
+	 * Minecraft's max(1, damage / 4), from its 100.
+	 */
+	public static void wearKevlar(ServerPlayer p, float damage) {
+		float armor = ARMOR.getOrDefault(p.getUUID(), 0f);
+		if (damage <= 0f || armor <= 0f) {
+			return;
+		}
+		float left = armor - Math.max(1f, (int) (damage / 4f));
+		if (left > 0f) {
+			ARMOR.put(p.getUUID(), left);
+		} else {
+			ARMOR.remove(p.getUUID());
+		}
+		syncArmor(p);
 	}
 
 	/** Buy menu: Kevlar (100 armor) or Kevlar + Helmet. False if it would change nothing (CS2 refuses the purchase). */
@@ -115,15 +187,19 @@ public final class Combat {
 	}
 
 	public static boolean giveDefuser(Player player) {
-		return DEFUSER.add(player.getUUID());
+		if (hasDefuser(player)) {
+			return false;
+		}
+		player.setAttached(DEFUSE_KIT, true);
+		return true;
 	}
 
 	public static boolean hasDefuser(Player player) {
-		return DEFUSER.contains(player.getUUID());
+		return player.hasAttached(DEFUSE_KIT);
 	}
 
 	public static void takeDefuser(Player player) {
-		DEFUSER.remove(player.getUUID());
+		player.removeAttached(DEFUSE_KIT);
 	}
 
 	/** A player's CS2 armor (0-100). */
@@ -233,6 +309,12 @@ public final class Combat {
 	}
 
 	/** Remember a CS weapon hit on a victim (by kill feed icon name) for its death notice. */
+	/** The weapon of the last hit marked on this entity (kill feed id), or null. */
+	public static String lastWeapon(UUID victim) {
+		Hit h = LAST_HIT.get(victim);
+		return h == null ? null : h.weapon();
+	}
+
 	public static void markHit(Entity attacker, Entity victim, String weapon, int flags) {
 		markHit(attacker, victim, weapon, flags, 0);
 	}
@@ -275,7 +357,7 @@ public final class Combat {
 			ARMOR.remove(victim.getUUID());
 			HELMET.remove(victim.getUUID());
 			syncArmor(victim);
-			DEFUSER.remove(victim.getUUID());
+			victim.removeAttached(DEFUSE_KIT);
 		}
 		if (hit != null && level.getGameTime() - hit.tick() > HIT_MEMORY) {
 			hit = null;
@@ -353,27 +435,16 @@ public final class Combat {
 		};
 	}
 
-	/** Did a bullet from {@code from} to {@code to} pass through an active smoke cloud? */
+	/** Did a bullet from {@code from} to {@code to} pass through an active smoke cloud (the cloud as drawn: SmokeFill)? */
 	public static boolean throughSmoke(ServerLevel level, Vec3 from, Vec3 to) {
-		var box = new net.minecraft.world.phys.AABB(from, to).inflate(dev.countercraft.gun.GrenadeEntity.SMOKE_RADIUS);
-		for (dev.countercraft.gun.GrenadeEntity g : level.getEntitiesOfClass(dev.countercraft.gun.GrenadeEntity.class, box)) {
-			if (g.state() != dev.countercraft.gun.GrenadeEntity.SMOKING) {
-				continue;
-			}
-			Vec3 c = g.position().add(0, dev.countercraft.gun.GrenadeEntity.SMOKE_CENTER, 0);
-			Vec3 d = to.subtract(from);
-			double t = Math.max(0, Math.min(1, c.subtract(from).dot(d) / Math.max(1e-9, d.lengthSqr())));
-			if (from.add(d.scale(t)).distanceTo(c) < dev.countercraft.gun.GrenadeEntity.SMOKE_RADIUS) {
-				return true;
-			}
-		}
-		return false;
+		return smokeDepth(level, from, to) > 0;
 	}
 
-	/** How far (blocks) the segment runs through active smoke clouds (summed over clouds). */
+	/** Steps along a line through smoke (blocks): finer than a cloud's cells. */
+	private static final double SMOKE_STEP = 0.25;
+
+	/** How far (blocks) the segment runs through active smoke clouds (summed over clouds; the clouds as drawn: SmokeFill). */
 	public static double smokeDepth(ServerLevel level, Vec3 from, Vec3 to) {
-		var box = new net.minecraft.world.phys.AABB(from, to).inflate(dev.countercraft.gun.GrenadeEntity.SMOKE_RADIUS);
-		double r = dev.countercraft.gun.GrenadeEntity.SMOKE_RADIUS;
 		Vec3 d = to.subtract(from);
 		double len = d.length();
 		if (len < 1e-6) {
@@ -381,18 +452,22 @@ public final class Combat {
 		}
 		Vec3 u = d.scale(1 / len);
 		double total = 0;
-		for (dev.countercraft.gun.GrenadeEntity g : level.getEntitiesOfClass(dev.countercraft.gun.GrenadeEntity.class, box)) {
-			if (g.state() != dev.countercraft.gun.GrenadeEntity.SMOKING) {
+		for (dev.countercraft.gun.SmokeFill.Cloud c : dev.countercraft.gun.GrenadeEntity.clouds(level, new net.minecraft.world.phys.AABB(from, to))) {
+			// the part of the line inside this cloud's grid, then step along it
+			Vec3 lo = c.origin();
+			Vec3 hi = lo.add(dev.countercraft.gun.SmokeFill.GX * dev.countercraft.gun.SmokeFill.CELL, dev.countercraft.gun.SmokeFill.GY
+					* dev.countercraft.gun.SmokeFill.CELL, dev.countercraft.gun.SmokeFill.GZ * dev.countercraft.gun.SmokeFill.CELL);
+			var hit = new net.minecraft.world.phys.AABB(lo, hi);
+			double t0 = hit.contains(from) ? 0 : hit.clip(from, to).map(p -> p.distanceTo(from)).orElse(-1.0);
+			if (t0 < 0) {
 				continue;
 			}
-			Vec3 c = g.position().add(0, dev.countercraft.gun.GrenadeEntity.SMOKE_CENTER, 0);
-			double t = c.subtract(from).dot(u);
-			double perp2 = c.subtract(from).lengthSqr() - t * t;
-			if (perp2 >= r * r) {
-				continue;
+			double t1 = hit.contains(to) ? len : hit.clip(to, from).map(p -> len - p.distanceTo(to)).orElse(len);
+			for (double t = t0 + SMOKE_STEP / 2; t < t1; t += SMOKE_STEP) {
+				if (c.covers(from.add(u.scale(t)), 1.0)) {
+					total += SMOKE_STEP;
+				}
 			}
-			double half = Math.sqrt(r * r - perp2);
-			total += Math.max(0, Math.min(len, t + half) - Math.max(0, t - half));
 		}
 		return total;
 	}

@@ -10,6 +10,17 @@ APPROXIMATION (the user's choice: the shader isn't decompiled): each paint style
 workshop description of the styles. Close for custom paint jobs, gunsmith, patina and solid colours; anodized,
 hydrographic and spray finishes differ in metal response, pattern scale and projection detail.
 
+MEASURED (2026-10-22, every finish rendered from CS2's inventory camera and scored against CS2's own image of it):
+a material that doesn't set F_PAINT_STYLE has the static combo's default, 0 (solid colours: they had baked black);
+solid colours put colours 1-3 where the masks' R, G, B are (the finish's paint-by-number masks, else the weapon's);
+the newer overlay texture (g_bUseOverlay) lies over the paint by its alpha. Then (skins step 5): patterns repeat more on
+shorter weapons (x REF_LENGTH / length, not x length / REF_LENGTH); hydrographic and spray paint cover the whole weapon,
+the masks' green and blue parts in colours 2 and 3 (knife grips, guards), except where CS2 leaves them bare (COVER);
+the Fade gradient is twice as tight and shifted (it ran onto knife grips), the other way round on guns; overlays
+screen over the paint (it beat a plain alpha blend on every test), limited by F_OVERLAY_MASK 2-7 = the masks' R, G, B
+and their inverses (2 measured clearly; the rest fit the order). Not yet measured, so left out: case hardening's colour
+ramp (F_CASE_HARDENING), halftone spray (F_SPRAYPAINT_HALFTONE), F_USE_ALL_MASKS, the overlay blend modes' differences.
+
 Paint styles (F_PAINT_STYLE = catalog style - 1): 0 solid colour, 1 hydrographic, 2 spray paint, 3 anodized,
 4 anodized multicolored, 5 anodized airbrushed, 6 custom paint job, 7 patina, 8 gunsmith (9: gunsmith variant).
 
@@ -48,6 +59,9 @@ THUMB_W = 192
 REF_LENGTH = 32.0
 # paint styles whose pattern is projected from the side through the object-space position map (not laid on the UVs)
 PROJECTED = (2, 5)
+# anodized airbrushed (Fade): its gradient's squeeze and shift (measured, see bake())
+AIR_SQUEEZE = 2.0
+AIR_SHIFT = -0.45
 
 
 # ---------------------------------------------------------------- material data
@@ -176,7 +190,7 @@ def export_textures(cs2, paths, log):
         log(f"  ! {len(missing)} textures not found, e.g. {missing[:3]}")
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=32)  # (a few GB per bake process at most: each entry is up to 64 MB)
 def load_tex(vtex, size=RES, mode="RGBA"):
     """A texture as float32 HxWxC in 0..1 (HDR as stored), resized to size x size; None if missing."""
     if not vtex:
@@ -196,7 +210,7 @@ def load_tex(vtex, size=RES, mode="RGBA"):
     return _resize(Image.open(f).convert(mode), (size, size))
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=16)  # (patterns are up to 2048 px RGBA float: 64 MB each; 256 of them ran the bakes out of memory)
 def load_pattern(vtex):
     """A pattern texture at its own resolution (max 2048), RGBA float."""
     f = tex_file(vtex) if vtex else None
@@ -262,23 +276,26 @@ def bake(target, p, want_spec=False):
     RES = target.get("res", globals()["RES"])  # noqa: N806
     base = load_tex(target["color"], RES)[..., :3] if load_tex(target["color"], RES) is not None else np.full((RES, RES, 3), 0.5, np.float32)
     masks_t = p.get("g_tPaintByNumberMasks") if int(p.get("g_bOverrideDefaultMasks", 0) or p.get("g_bUsePaintByNumberMasks", 0) or 0) else None
+    wmasks = load_tex(target["masks"], RES) if target.get("masks") else None
+    if wmasks is None:
+        wmasks = np.ones((RES, RES, 4), np.float32) * np.array([1, 0, 0, 1], np.float32)
     masks = load_tex(masks_t, RES) if masks_t else None
     if masks is None:
-        masks = load_tex(target["masks"], RES) if target.get("masks") else None
-    if masks is None:
-        masks = np.ones((RES, RES, 4), np.float32) * np.array([1, 0, 0, 1], np.float32)
+        masks = wmasks
     ao_t = load_tex(target["ao"], RES) if target.get("ao") else None
     ao = ao_t[..., 0] if ao_t is not None else np.ones((RES, RES), np.float32)
     pos = load_tex(target["pos"], RES) if target.get("pos") else None
 
-    style = int(p.get("F_PAINT_STYLE", 6))
+    style = int(p.get("F_PAINT_STYLE", 0))  # (unset: the combo's default, solid colours)
     c = [_vec(p, f"g_vColor{i}", [1, 1, 1]) for i in range(4)]
     scale = float(p.get("g_flPatternTexCoordScale", 1.0) or 1.0)
     airbrushed = style == 5 and pos is not None
     if not int(p.get("g_bIgnoreWeaponSizeScale", 0) or 0) and not airbrushed:
         scale *= target.get("uv_scale", 1.0)
         if not _damascus_knife(target.get("detail"), p):
-            scale *= target.get("length", REF_LENGTH) / REF_LENGTH
+            # shorter weapons repeat the pattern more (x REF_LENGTH / length): measured on CS2's images, it beat the weapon's
+            # UV scale alone and x length / REF_LENGTH (patterns 3-7x too big on pistols and knives) on every paint style
+            scale *= REF_LENGTH / target.get("length", REF_LENGTH)
     # the pattern turns the other way from the angle's sign (matched on Doppler phases: phase 2 is pink-dominant, as in
     # CS2's images, only this way round)
     rot = -np.radians(float(p.get("g_flPatternTexCoordRotation", 0.0) or 0.0))
@@ -294,9 +311,13 @@ def bake(target, p, want_spec=False):
         # anodized airbrushed (Fade): the position map (0..1 over the model, no weapon-size scale) turned about its
         # origin. APPROXIMATION fitted on CS2's Karambit / Flip / Butterfly Fade images: silver ring, pink to purple blade
         y, z = np.clip(pos[..., 1], -1, 2), np.clip(pos[..., 2], -1, 2)
-        cu, cv, a = 1 - y, z, -rot
+        # (the length runs the other way on guns: CS2's Glock / MAC-10 Fades are gold at the muzzle, its knives' at the base)
+        cu, cv, a = (1 - y if target.get("detail") else y), z, -rot
         pu = (cu * np.cos(a) - cv * np.sin(a)) * scale + 0.5 + off[0]
         pv = (cu * np.sin(a) + cv * np.cos(a)) * scale + 0.5 + off[1]
+        # MEASURED on 40 Fade-style finishes (guns and knives) against CS2's images: the gradient twice as tight, moved
+        # 0.45 towards its start (the clamped colour 0 then covers knife grips, as CS2 has them)
+        pu = (pu - 0.5) * AIR_SQUEEZE + 0.5 + AIR_SHIFT
     else:
         cu, cv = u - 0.5, v - 0.5
         pu = (cu * np.cos(rot) - cv * np.sin(rot)) * scale + 0.5 + off[0]
@@ -320,23 +341,31 @@ def bake(target, p, want_spec=False):
     # wood); on CS2 models they cover the whole weapon. A custom pattern's alpha is a finish channel, not coverage (AWP
     # Asiimov's is ~0.13 everywhere). Known difference: CS2 shows Fire Serpent's AK wood bare, which nothing in its data
     # explains.
-    if style in (3, 4, 5, 7) or (style in (0, 1, 2) and target.get("legacy")):
-        area = masks[..., 0:1]
+    if style in (3, 4, 5, 7):
+        area = wmasks[..., 0:1]
+    elif style in (1, 2) and target.get("cover") == "R":
+        area = wmasks[..., 0:1]
+    elif style in (1, 2) and target.get("cover") == "RG":
+        area = np.maximum(wmasks[..., 0:1], wmasks[..., 1:2])
+    elif style in (1, 2) and target.get("cover") == "notB":
+        area = 1 - wmasks[..., 2:3]
     else:
         area = np.ones((RES, RES, 1), np.float32)
 
-    def mix(colours):
+    def mix(colours, w=pat):
         col = np.broadcast_to(colours[0], (RES, RES, 3)).copy()
         for k in range(3):
-            col = col + (colours[k + 1] - col) * pat[..., k:k + 1]
+            col = col + (colours[k + 1] - col) * w[..., k:k + 1]
         return col
 
     if style == 0:
-        col = np.broadcast_to(c[0], (RES, RES, 3)).copy()
-        col = col + (c[1] - col) * masks[..., 1:2]
-        col = col + (c[2] - col) * masks[..., 2:3]
+        col = mix(c, masks)
     elif style in (1, 2):
         col = mix(c)
+        # the weapon's other parts (masks green, blue) in colours 2 and 3: knife grips and guards, gun furniture (measured:
+        # it beat both the pattern everywhere and bare parts, on knives and guns)
+        col = col + (c[2] - col) * wmasks[..., 1:2]
+        col = col + (c[3] - col) * wmasks[..., 2:3]
     elif style == 3:
         col = np.broadcast_to(c[0], (RES, RES, 3)) * metal
         col = col + (c[1] * metal - col) * masks[..., 1:2]
@@ -350,6 +379,7 @@ def bake(target, p, want_spec=False):
         col = pat[..., :3] * metal
     else:  # 6 custom paint job, 8 / 9 gunsmith
         col = pat[..., :3]
+    col = _overlay(np.clip(col, 0, 1), p, pu, pv, RES, masks)
     if target.get("detail") and style in (3, 4, 5, 7):
         # knives, metal tints (anodized, patina): CS2 shows them on polished metal whose reflections deepen the tint
         # (Fade's pink is vivid there); as flat albedo they read pastel. APPROXIMATION (no shader): a curve that keeps
@@ -360,6 +390,35 @@ def bake(target, p, want_spec=False):
     if not want_spec:
         return out
     return out, finish_spec(target, p, style, pat, masks, area, RES)
+
+
+# F_OVERLAY_MASK -> (masks channel, inverted): measured clearly for 2 (the masks' red: CS2 keeps the CZ75 paisley on the
+# slide); 3-7 follow that order (green, blue, then the inverses), which the few finishes with them fit; 0, 1, 8: no mask
+OVERLAY_MASKS = {2: (0, False), 3: (1, False), 4: (2, False), 5: (0, True), 6: (1, True), 7: (2, True)}
+
+
+def _overlay(col, p, pu, pv, res, masks):
+    """CS2's overlay texture screened over the paint (by its alpha x g_fOverlayStrength and the F_OVERLAY_MASK channel
+    of the paint masks), on the pattern's UVs or the weapon's (g_bOverlayUsesPatternUVs). Screen beat a plain alpha blend
+    on every test against CS2's images; the blend modes' own differences (F_OVERLAY_BLEND_MODE) aren't measured yet."""
+    if not int(p.get("g_bUseOverlay", 0) or 0) or not isinstance(p.get("g_tOverlay"), str):
+        return col
+    img = load_pattern(p["g_tOverlay"])
+    if img is None:
+        return col
+    if int(p.get("g_bOverlayUsesPatternUVs", 0) or 0):
+        ou, ov = pu, pv
+    else:
+        t = (np.arange(res, dtype=np.float32) + 0.5) / res
+        ou, ov = np.meshgrid(t, t)
+    o = sample(img, ou, ov)
+    w = np.clip(o[..., 3:4] * float(p.get("g_fOverlayStrength", 1.0) or 0.0), 0, 1)
+    mk = OVERLAY_MASKS.get(int(p.get("F_OVERLAY_MASK", 0) or 0))
+    if mk:
+        m = masks[..., mk[0]:mk[0] + 1]
+        w = w * (1 - m if mk[1] else m)
+    over = np.clip(o[..., :3] * float(p.get("g_fOverlayBrightness", 1.0) or 1.0), 0, 1)
+    return col + (1 - (1 - col) * (1 - over) - col) * w
 
 
 def finish_spec(target, p, style, pat, masks, area, res):
@@ -542,21 +601,33 @@ def _customization(cs2):
     return out
 
 
+# Hydrographic / spray coverage where CS2's images leave part of the weapon bare (else the whole weapon, the masks' green
+# and blue parts in colours 2 and 3), per item and whether the finish is on the CS:GO model: measured, each beating "the
+# whole weapon" by over 1.5. R: only the masks' red painted (the Tactical's rubber grip, the AUG's furniture stay bare);
+# RG: red and green; notB: all but the masks' blue.
+COVER = {("weapon_ak47", True): "notB", ("weapon_aug", False): "R", ("weapon_awp", False): "R", ("weapon_awp", True): "RG",
+         ("weapon_cz75a", False): "notB", ("weapon_fiveseven", True): "RG", ("weapon_galilar", False): "notB",
+         ("weapon_knife_cord", False): "R", ("weapon_knife_css", False): "RG", ("weapon_knife_css", True): "RG",
+         ("weapon_knife_tactical", False): "R", ("weapon_knife_tactical", True): "R", ("weapon_m4a1", False): "R",
+         ("weapon_m4a1", True): "RG", ("weapon_mac10", True): "RG", ("weapon_mp7", False): "notB", ("weapon_scar20", True): "RG",
+         ("weapon_ssg08", True): "R", ("weapon_ump45", True): "R"}
+
+
 def _knife(item):
     return "knife" in item or "bayonet" in item
 
 
 def _damascus_knife(knife, p):
-    """Damascus Steel on a knife: its pattern at CS2's size, the weapon's UV scale alone. Matched on CS2's images: the
-    length factor in bake() (scale x uv x length / REF_LENGTH) blows patterns up 3-7x on knives and pistols (also
-    Karambit Crimson Web / Tiger Tooth, Glock Ocean Topo), but BETA 1.2 fixes only Damascus (the user's call: an update
-    rebakes just those). To fix the rest, widen this and add a CHANGED entry for them."""
+    """Damascus Steel on a knife (skins step 3, BETA 1.2: the first finish baked at CS2's pattern size, the weapon's UV
+    scale alone; step 5 does that for every finish)."""
     return bool(knife) and "/damascus" in str(p.get("g_tPattern", "")).lower()
 
 
 # What each version of this step changed (build_pack.py's STEPS "skins"): an update rebakes only those finishes
 # (convert.py --step skins --since OLD:NEW), as (item, params) -> bool. A version missing here rebakes everything.
-CHANGED = {3: lambda item, p: _damascus_knife(_knife(item), p)}
+CHANGED = {3: lambda item, p: _damascus_knife(_knife(item), p),
+           # 4: solid colours (unset F_PAINT_STYLE among them, which baked black) and overlays, measured on CS2's images
+           4: lambda item, p: int(p.get("F_PAINT_STYLE", 0)) == 0 or bool(int(p.get("g_bUseOverlay", 0) or 0))}
 
 
 def rebake_since(old, new):
@@ -601,7 +672,8 @@ def convert(cs2, assets, log, models, threads=None, only=None, rebake=None, expo
             log(f"  ! skins: {f['item']} {f['paintKit']}: no {'params' if p is None else 'target'}")
             continue
         mod_id = f["item"][7:] if f["item"].startswith("weapon_") else f["item"]
-        jobs.append((target, p, assets / "textures" / "skins" / mod_id / f"{f['paintKit']}.png"))
+        cover = COVER.get((f["item"], bool(f.get("legacyModel"))))
+        jobs.append((dict(target, cover=cover) if cover else target, p, assets / "textures" / "skins" / mod_id / f"{f['paintKit']}.png"))
         for k in ("color", "masks", "ao", "pos"):
             need.add(target.get(k))
         for k, v in p.items():

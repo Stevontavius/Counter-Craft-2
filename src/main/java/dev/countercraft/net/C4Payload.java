@@ -15,6 +15,8 @@ public record C4Payload(int event, int seconds, String planter, String team) imp
 	public static final int TEN_SECONDS = 1;
 	public static final int DEFUSED = 2;
 	public static final int EXPLODED = 3;
+	/** Planted in water: it's shorting out (PlantedC4.shortCircuit) and goes off within seconds. */
+	public static final int PLANTED_WATER = 4;
 
 	public static final Type<C4Payload> TYPE = new Type<>(CounterCraft.id("c4"));
 	public static final StreamCodec<ByteBuf, C4Payload> CODEC = StreamCodec.composite(ByteBufCodecs.VAR_INT, C4Payload::event,

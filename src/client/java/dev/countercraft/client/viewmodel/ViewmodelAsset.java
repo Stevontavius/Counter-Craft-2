@@ -43,6 +43,33 @@ public final class ViewmodelAsset {
 		this.parts = parts;
 	}
 
+	/**
+	 * A weapon's extra clips (viewmodels/&lt;gun&gt;.cvx, "CVX1": CS2's rare and held inspects, converted with the extras,
+	 * baked like its .cvm's) added to its own.
+	 */
+	public static void readExtra(InputStream in, ViewmodelAsset asset) throws IOException {
+		ByteBuffer b = ByteBuffer.wrap(in.readAllBytes()).order(ByteOrder.LITTLE_ENDIAN);
+		byte[] magic = new byte[4];
+		b.get(magic);
+		if (!"CVX1".equals(new String(magic, StandardCharsets.US_ASCII))) {
+			throw new IOException("not CVX1 clips");
+		}
+		int clipCount = b.getInt();
+		for (int c = 0; c < clipCount; c++) {
+			String name = str(b);
+			float duration = b.getFloat();
+			float fps = b.getFloat();
+			int frames = b.getInt();
+			float[] mats = floats(b, frames * asset.boneCount * 12);
+			Event[] events = new Event[b.getInt()];
+			for (int e = 0; e < events.length; e++) {
+				float t = b.getFloat();
+				events[e] = new Event(t, Identifier.parse(str(b)));
+			}
+			asset.clips.put(name, new ClipData(name, duration, fps, frames, mats, events));
+		}
+	}
+
 	public static ViewmodelAsset read(InputStream in) throws IOException {
 		ByteBuffer b = ByteBuffer.wrap(in.readAllBytes()).order(ByteOrder.LITTLE_ENDIAN);
 		byte[] magic = new byte[4];

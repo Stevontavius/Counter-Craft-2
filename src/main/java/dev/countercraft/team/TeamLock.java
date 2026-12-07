@@ -21,7 +21,8 @@ import net.minecraft.world.phys.Vec3;
  * Counter-Craft (the hardcore co-op mode): a player's first spawn in the world asks them to pick a team, and the team
  * is then locked for {@link #LOCK_DAYS} days. Until they pick, they aren't really in the world: held where they
  * spawned, invisible and unhurt (HardcorePvpMixin), and their run (survival days) hasn't started. Cancelling the pick leaves the world;
- * they're asked again when they come back. Other modes keep CS2's free team switching.
+ * they're asked again when they come back. Minecraft Retakes sets everyone's team itself (dev.countercraft.retakes.Retakes).
+ * Other modes keep CS2's free team switching.
  */
 public final class TeamLock {
 	public static final int LOCK_DAYS = 50;
@@ -52,9 +53,9 @@ public final class TeamLock {
 		return p.level().getLevelData().isHardcore();
 	}
 
-	/** Not yet on a team in a Counter-Craft world: not fully spawned. */
+	/** Not yet on a team in a Counter-Craft world, or held out of play by Minecraft Retakes (its setup, a team intro): not fully spawned. */
 	public static boolean pending(ServerPlayer p) {
-		return PENDING.containsKey(p.getUUID());
+		return PENDING.containsKey(p.getUUID()) || dev.countercraft.retakes.Retakes.held(p);
 	}
 
 	/** Days until this player may change team (0 = free to). */
@@ -104,6 +105,10 @@ public final class TeamLock {
 	 * spawns the player for real and starts their run. Returns whether the team was set.
 	 */
 	public static boolean choose(ServerPlayer p, String team) {
+		if (dev.countercraft.retakes.Retakes.teamsLocked(p)) {
+			p.sendSystemMessage(Component.literal("Teams are set for this Minecraft Retakes run: each dimension has its own.").withColor(0xE05050));
+			return false;
+		}
 		int left = daysLeft(p);
 		if (left > 0) {
 			p.sendSystemMessage(Component.literal("Your team is locked for " + left + (left == 1 ? " more day." : " more days.")).withColor(0xE05050));

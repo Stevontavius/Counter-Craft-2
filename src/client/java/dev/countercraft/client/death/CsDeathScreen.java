@@ -101,11 +101,14 @@ public final class CsDeathScreen extends Screen {
 		addButtonsIfDone();
 	}
 
-	/** Counter-Craft's Another Chance: the run goes on without you for now (no GAME OVER; spectate once the cam is done). */
+	/**
+	 * Counter-Craft's Another Chance: the run goes on without you for now (no GAME OVER; spectate once the cam is done).
+	 * Minecraft Retakes too, hardcore or not: out of the round, you watch it.
+	 */
 	private boolean anotherChance() {
 		DeathInfoPayload info = DeathCam.info();
-		return hardcore && (info != null ? info.anotherChance()
-				: minecraft != null && minecraft.player != null && dev.countercraft.team.AnotherChance.waiting(minecraft.player));
+		return info != null ? info.anotherChance()
+				: hardcore && minecraft != null && minecraft.player != null && dev.countercraft.team.AnotherChance.waiting(minecraft.player);
 	}
 
 	private void addButtonsIfDone() {

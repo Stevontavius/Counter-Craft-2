@@ -8,8 +8,9 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
 /**
  * Server to the players in a dimension, with the C4 test on: a planted bomb's shockwave map for the blast debug view.
- * {@code data} holds 4 bytes a point: the floor block's offset from {@code (x, y, z)} (signed), and the damage it would
- * take x 4 (255: lethal).
+ * {@code data} holds 7 bytes a point: the floor block's offset from {@code (x, y, z)} (x and z signed shorts, big-endian;
+ * y a signed byte), the damage it would take x 4 (255: lethal), and the cell's size (blocks across: 2 in the bomb's
+ * path field, 4 past it, where a survival bomb's reach goes on).
  */
 public record BlastMapPayload(int bomb, int x, int y, int z, byte[] data) implements CustomPacketPayload {
 	public static final Type<BlastMapPayload> TYPE = new Type<>(CounterCraft.id("blast_map"));

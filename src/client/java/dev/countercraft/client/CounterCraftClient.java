@@ -33,6 +33,8 @@ public class CounterCraftClient implements ClientModInitializer {
 		GunKeys.init();
 		VersionClient.init();
 		RadioWheel.init();
+		dev.countercraft.client.waypoint.WaypointClient.init();
+		UpdateCheck.init(); // a newer Counter-Craft 2 out? The title screen says so
 		MovementKeys.init();
 		MovementSettings.load();
 		dev.countercraft.client.options.CcOptions.gpuEnvironmentActive(); // load now: GPU Environment Rendering is fixed at startup
@@ -45,6 +47,11 @@ public class CounterCraftClient implements ClientModInitializer {
 		ClientTickEvents.END_CLIENT_TICK.register(MobHeadsClient::tick);
 		ClientTickEvents.END_CLIENT_TICK.register(HitboxDebug::tick);
 		ClientTickEvents.END_CLIENT_TICK.register(GrenadeTracer::tick);
+		ClientTickEvents.END_CLIENT_TICK.register(dev.countercraft.client.movement.MovementDebug::tick);
+		ClientTickEvents.END_CLIENT_TICK.register(BlastDebug::tick);
+		Experimental.init();
+		dev.countercraft.client.shaders.CcShaders.init();
+		net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> BlastDebug.joined());
 		ClientTickEvents.END_CLIENT_TICK.register(dev.countercraft.client.fx.C4Explosion::tick);
 		// CS2 death cam, death panel and ragdolls
 		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.DeathInfoPayload.TYPE,
@@ -88,20 +95,36 @@ public class CounterCraftClient implements ClientModInitializer {
 				(payload, context) -> dev.countercraft.client.fx.MiniLightning.shocked(payload.ids()));
 		ClientPlayNetworking.registerGlobalReceiver(ShotFxPayload.TYPE, (payload, context) -> {
 			ShotEffects.onShot(payload);
+			dev.countercraft.client.fx.BulletHoles.onShot(payload);
 			if (context.player() != null && payload.shooter() != context.player().getId()) {
 				dev.countercraft.client.agent.AgentClient.action(payload.shooter(), "action_attack", "attack_gun_primaryfire", 0.5f);
 			}
 		});
+		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.SmokeBlastPayload.TYPE,
+				(payload, context) -> dev.countercraft.client.fx.SmokeVolumes.blast(payload.at(), payload.radius()));
+		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.FireAreaPayload.TYPE, (payload, context) -> {
+			if (context.client().level != null) {
+				dev.countercraft.gun.GrenadeEntity.clientFire(context.client().level, payload.entity(),
+						new dev.countercraft.gun.FireArea(payload.cells(), payload.out()));
+			}
+		});
+		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.HeBlastPayload.TYPE,
+				(payload, context) -> dev.countercraft.client.fx.HeBlastFx.spawn(payload.at(), payload.wet()));
+		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.KnifeMarkPayload.TYPE,
+				(payload, context) -> dev.countercraft.client.fx.BulletHoles.onKnife(payload));
 		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.AgentAnimPayload.TYPE,
 				(payload, context) -> dev.countercraft.client.agent.AgentClient.onPayload(payload));
 		LevelRenderEvents.COLLECT_SUBMITS.register(dev.countercraft.client.agent.AgentClient::submitLegs);
 		ClientPlayNetworking.registerGlobalReceiver(StepFxPayload.TYPE, (payload, context) -> Footsteps.remote(payload));
 		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.TeamPromptPayload.TYPE,
 				(payload, context) -> context.client().gui.setScreen(new dev.countercraft.client.loadout.TeamSelectScreen(true)));
+		dev.countercraft.client.retakes.RetakesClient.init();
 		ClientPlayNetworking.registerGlobalReceiver(CvarsPayload.TYPE, (payload, context) -> {
 			GunClient.infiniteAmmo = payload.infiniteAmmo();
 			dev.countercraft.movement.CsMove.maxVelocity = payload.maxVelocity();
 			dev.countercraft.movement.CsMove.airAccelerate = payload.airAccelerate();
+			dev.countercraft.movement.CsMove.gravity = payload.gravity();
+			dev.countercraft.movement.CsMove.jumpImpulse = payload.jumpImpulse();
 			dev.countercraft.movement.CsMove.stamina(payload.staminaMax(), payload.staminaJumpCost(), payload.staminaLandCost());
 			dev.countercraft.movement.CsMove.autoBhop = payload.autoBhop();
 			dev.countercraft.movement.CsMove.enableBhop = payload.enableBhop();
@@ -111,6 +134,12 @@ public class CounterCraftClient implements ClientModInitializer {
 		ClientTickEvents.START_CLIENT_TICK.register(Pings::startTick);
 		ClientTickEvents.END_CLIENT_TICK.register(RadioWheel::tick);
 		ClientTickEvents.END_CLIENT_TICK.register(c -> dev.countercraft.client.fx.MuzzleLight.tickFires()); // burning molotovs light up
+		// waypoints (survival / hardcore): the world's list, the keys, the markers (under the pings' labels)
+		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.WaypointsPayload.TYPE,
+				(payload, context) -> dev.countercraft.client.waypoint.WaypointClient.onSync(payload));
+		ClientTickEvents.END_CLIENT_TICK.register(dev.countercraft.client.waypoint.WaypointClient::tick);
+		HudElementRegistry.addLast(CounterCraft.id("waypoints"), (g, delta) -> dev.countercraft.client.waypoint.WaypointClient.hud(g));
+		HudElementRegistry.addLast(CounterCraft.id("pings"), (g, delta) -> Pings.hud(g));
 		HudElementRegistry.addLast(CounterCraft.id("radio_wheel"), (g, delta) -> RadioWheel.render(g));
 		HudElementRegistry.addLast(CounterCraft.id("round_banner"), (g, delta) -> dev.countercraft.client.hud.RoundCycle.renderBanner(g));
 		dev.countercraft.client.hud.BannerDemo.register();
@@ -138,6 +167,7 @@ public class CounterCraftClient implements ClientModInitializer {
 				(payload, context) -> dev.countercraft.client.hud.RoundCycle.onDaySurvived(payload));
 		ClientTickEvents.END_CLIENT_TICK.register(dev.countercraft.client.hud.RoundCycle::tick);
 		HudElementRegistry.addLast(CounterCraft.id("compass"), (g, delta) -> dev.countercraft.client.hud.CompassHud.render(g));
+		HudElementRegistry.addLast(CounterCraft.id("retakes_round"), (g, delta) -> dev.countercraft.client.retakes.RoundHud.draw(g));
 		// hardcore: every player's whereabouts (or DEAD); drawn after the panels it fits around (below)
 		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.TeamListPayload.TYPE,
 				(payload, context) -> dev.countercraft.client.hud.TeamListHud.onList(payload));
@@ -150,7 +180,9 @@ public class CounterCraftClient implements ClientModInitializer {
 		});
 		HudElementRegistry.addLast(CounterCraft.id("kill_feed"), (g, delta) -> dev.countercraft.client.hud.KillFeed.render(g));
 		HudElementRegistry.addLast(CounterCraft.id("money"), (g, delta) -> dev.countercraft.client.hud.MoneyHud.draw(g));
-		HudElementRegistry.addLast(CounterCraft.id("paperdoll"), (g, delta) -> dev.countercraft.client.hud.PaperdollHud.draw(g));
+		// (under the chat, which it shares the bottom left with)
+		HudElementRegistry.attachElementBefore(net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements.CHAT, CounterCraft.id("paperdoll"),
+				(g, delta) -> dev.countercraft.client.hud.PaperdollHud.draw(g));
 		HudElementRegistry.addLast(CounterCraft.id("team_list"), (g, delta) -> dev.countercraft.client.hud.TeamListHud.draw(g));
 		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.KillFeedPayload.TYPE,
 				(payload, context) -> dev.countercraft.client.hud.KillFeed.onKill(payload));
@@ -169,14 +201,23 @@ public class CounterCraftClient implements ClientModInitializer {
 		}));
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
 			Pings.clear();
+			dev.countercraft.client.waypoint.WaypointClient.clear();
 			dev.countercraft.client.hud.KillFeed.clear();
 			dev.countercraft.client.agent.AgentClient.clear();
 			dev.countercraft.client.agent.Ragdolls.clear();
 			dev.countercraft.client.death.DeathCam.stop();
 			ShotEffects.clear();
+			dev.countercraft.client.fx.BulletHoles.clear();
+			dev.countercraft.client.fx.BloodFx.clear();
+			HitReactions.clear();
 			GunClient.infiniteAmmo = 0;
 		});
+		LevelRenderEvents.COLLECT_SUBMITS.register(dev.countercraft.client.fx.BulletHoles::submit);
+		LevelRenderEvents.COLLECT_SUBMITS.register(dev.countercraft.client.fx.BloodFx::submit);
+		ClientPlayNetworking.registerGlobalReceiver(dev.countercraft.net.HitReactPayload.TYPE, (payload, context) -> HitReactions.onHit(payload));
 		LevelRenderEvents.COLLECT_SUBMITS.register(ShotEffects::submitWorld);
+		LevelRenderEvents.COLLECT_SUBMITS.register(dev.countercraft.client.fx.SmokeClouds::submit);
+		ClientTickEvents.END_CLIENT_TICK.register(dev.countercraft.client.fx.SmokeVolumes::tick);
 		ViewmodelSettings.load();
 		dev.countercraft.client.crosshair.CrosshairSettings.load();
 		ClientTickEvents.END_CLIENT_TICK.register(dev.countercraft.client.crosshair.CrosshairScreen::tick);
@@ -222,6 +263,13 @@ public class CounterCraftClient implements ClientModInitializer {
 				net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements.FOOD_BAR, vanilla -> (g, delta) -> { });
 		net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry.replaceElement(
 				net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements.AIR_BAR, vanilla -> (g, delta) -> { });
+		// (the vitals show the experience level and progress: ContextualBarMixin drops Minecraft's bar)
+		net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry.replaceElement(
+				net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements.EXPERIENCE_LEVEL, vanilla -> (g, delta) -> {
+					if (!dev.countercraft.client.hud.VitalsHud.showsExperience(net.minecraft.client.Minecraft.getInstance())) {
+						vanilla.extractRenderState(g, delta);
+					}
+				});
 		// CS2's scoreboard in place of the player list, in every mode; right-click while holding it frees the cursor
 		net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry.replaceElement(
 				net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements.PLAYER_LIST,
@@ -339,12 +387,15 @@ public class CounterCraftClient implements ClientModInitializer {
 					GunClient.clearAssets();
 					dev.countercraft.client.gpu.GpuAgents.clear();
 					MobHeadsClient.markDirty();
+					dev.countercraft.client.waypoint.WaypointIcons.reload();
 					dev.countercraft.client.loadout.MusicKit.clear();
 					dev.countercraft.client.skins.Skins.clear();
 					dev.countercraft.client.skins.Agents.clear();
 				});
 		ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(CounterCraft.id("agents"),
 				(ResourceManagerReloadListener) dev.countercraft.client.agent.AgentClient::reload);
+		ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(CounterCraft.id("smoke_puffs"),
+				(ResourceManagerReloadListener) dev.countercraft.client.fx.SmokeClouds::reload);
 		ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(CounterCraft.id("hud"), (ResourceManagerReloadListener) rm -> {
 			dev.countercraft.client.hud.KillFeed.reload(rm);
 			dev.countercraft.client.hud.HitSounds.reload(rm);
@@ -353,5 +404,9 @@ public class CounterCraftClient implements ClientModInitializer {
 				(ResourceManagerReloadListener) RadioClient::reload);
 		ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(CounterCraft.id("csgo_sounds"),
 				(ResourceManagerReloadListener) CsgoSounds::reload);
+		ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(CounterCraft.id("bullet_holes"),
+				(ResourceManagerReloadListener) dev.countercraft.client.fx.BulletHoles::reload);
+		ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(CounterCraft.id("blood"),
+				(ResourceManagerReloadListener) dev.countercraft.client.fx.BloodFx::reload);
 	}
 }

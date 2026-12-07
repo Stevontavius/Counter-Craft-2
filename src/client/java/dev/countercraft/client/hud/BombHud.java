@@ -79,7 +79,7 @@ public final class BombHud {
 		}
 		// the warning's flash keeps time with the beeps: sampled every tick
 		PlantedC4 soonest = null;
-		for (PlantedC4 bomb : mc.level.getEntitiesOfClass(PlantedC4.class, mc.player.getBoundingBox().inflate(PlantedC4.BLAST_RADIUS))) {
+		for (PlantedC4 bomb : mc.level.getEntitiesOfClass(PlantedC4.class, mc.player.getBoundingBox().inflate(PlantedC4.BLAST_RADIUS * PlantedC4.SURVIVAL_SCALE))) {
 			soonest = soonest == null || bomb.fuseAtBeep() < soonest.fuseAtBeep() ? bomb : soonest;
 		}
 		if (soonest != null) {
@@ -172,6 +172,7 @@ public final class BombHud {
 	public static void startTick(Minecraft mc) {
 		boolean held = mc.player != null && mc.gui.screen() == null && mc.options.keyInventory.isDown();
 		if (!held) {
+			dev.countercraft.client.retakes.RetakesClient.letGo();
 			if (attempted) {
 				swallow = 4;
 			}
@@ -182,6 +183,13 @@ public final class BombHud {
 				while (mc.options.keyInventory.consumeClick()) {
 					// letting go of a defuse: no inventory
 				}
+			}
+			return;
+		}
+		if (dev.countercraft.client.retakes.RetakesClient.holdHostage(mc)) {
+			attempted = true; // Minecraft Retakes: picking up a hostage (E, CS2's +use) instead
+			while (mc.options.keyInventory.consumeClick()) {
+				// E picks up here
 			}
 			return;
 		}
@@ -205,6 +213,11 @@ public final class BombHud {
 		}
 	}
 
+	/** The bomb E is held on (entity id; -1: none): the defuse panel's, even one that can't be defused. */
+	static int lockedBomb() {
+		return locked;
+	}
+
 	/** The bomb is still where the defuser looks (within {@link #LOCK_ANGLE}) and in reach (the server's margin). */
 	private static boolean inView(Minecraft mc, PlantedC4 bomb) {
 		var eye = mc.player.getEyePosition();
@@ -225,12 +238,16 @@ public final class BombHud {
 			}
 		}
 		switch (p.event()) {
-			case C4Payload.PLANTED -> {
+			case C4Payload.PLANTED, C4Payload.PLANTED_WATER -> {
 				announce("announcer.bombpl");
 				MusicKit.play("bombplanted", "snd_mapobjective_volume");
-				// CS2's Cstrike_TitlesTXT_Bomb_Planted, who planted it (the top left), the bomb at the top
-				BombNotices.planted(p.planter(), p.team());
-				BombNotices.alertLine(p.seconds() + " seconds till detonation");
+				// CS2's Cstrike_TitlesTXT_Bomb_Planted, who planted it (the top left), the bomb at the top; in water, the
+				// short circuit's warnings instead (no time: it goes off within seconds)
+				boolean water = p.event() == C4Payload.PLANTED_WATER;
+				BombNotices.planted(p.planter(), p.team(), water);
+				if (!water) {
+					BombNotices.alertLine(p.seconds() + " seconds till detonation");
+				}
 			}
 			case C4Payload.TEN_SECONDS -> MusicKit.play("bombtenseccount", "snd_tensecondwarning_volume");
 			case C4Payload.DEFUSED -> {
@@ -256,13 +273,24 @@ public final class BombHud {
 		}
 	}
 
+	/** The announcer's last line and when it was asked for (a streamed sound reports active only once it's started). */
+	private static net.minecraft.client.resources.sounds.SoundInstance announced;
+	private static long announcedAt;
+
 	/** The announcer's line (a UI sound: everyone hears it alike). */
-	private static void announce(String id) {
+	public static void announce(String id) {
 		Minecraft mc = Minecraft.getInstance();
 		var rid = CounterCraft.id(id);
 		if (mc.getSoundManager().getSoundEvent(rid) != null) {
-			mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvent.createVariableRangeEvent(rid), 1f, 1f));
+			announced = SimpleSoundInstance.forUI(SoundEvent.createVariableRangeEvent(rid), 1f, 1f);
+			announcedAt = System.nanoTime();
+			mc.getSoundManager().play(announced);
 		}
+	}
+
+	/** The announcer is still speaking (Minecraft Retakes' round win line waits for "The bomb has been defused"). */
+	public static boolean announcing() {
+		return announced != null && (System.nanoTime() - announcedAt < 300_000_000L || Minecraft.getInstance().getSoundManager().isActive(announced));
 	}
 
 	public static void draw(GuiGraphicsExtractor g) {

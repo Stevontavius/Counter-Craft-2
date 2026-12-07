@@ -1,0 +1,14 @@
+{
+	"required": true,
+	"package": "dev.countercraft.client.mixin.iris",
+	"plugin": "dev.countercraft.client.mixin.iris.IrisMixinPlugin",
+	"compatibilityLevel": "JAVA_25",
+	"client": [
+		"IrisCompositeMixin",
+		"IrisHandMixin",
+		"IrisUniformsMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

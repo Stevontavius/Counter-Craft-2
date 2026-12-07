@@ -70,7 +70,7 @@ public final class Loadouts {
 			new Fixed("item_kevlar", 650, BOTH),
 			new Fixed("item_assaultsuit", 1000, BOTH),
 			new Fixed("weapon_taser", 200, BOTH),
-			new Fixed("item_defuser", 400, CT)); // only with the C4 test on (Buying.allowed)
+			new Fixed("item_defuser", 400, BOTH)); // (CS2: CTs only; here anyone may defuse, so anyone may buy it)
 
 	/** Spare magazines (CS 1.6 style, not in CS2; prices are the mod's own): 3 magazines for the primary / pistol. */
 	public static final List<Fixed> AMMO = List.of(

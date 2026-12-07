@@ -14,7 +14,10 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Scope zoom on the world FOV (26.3 computes the FOV in Camera), and CS2's crouch eye height and timing. */
+/**
+ * Scope zoom on the world FOV (26.3 computes the FOV in Camera), and CS2's crouch eye height and timing; the death cam,
+ * Another Chance's orbit and Minecraft Retakes' team intro take the camera while they play.
+ */
 @Mixin(Camera.class)
 abstract class CameraMixin {
 	@Shadow
@@ -35,6 +38,12 @@ abstract class CameraMixin {
 	private void countercraft$deathCam(final float partialTick, final CallbackInfo ci) {
 		if (dev.countercraft.client.death.DeathCam.active()) {
 			var pose = dev.countercraft.client.death.DeathCam.pose(partialTick);
+			setPosition(pose.pos());
+			setRotation(pose.yaw(), pose.pitch());
+			this.detached = true;
+		} else if (dev.countercraft.client.retakes.TeamIntroScreen.camera() != null) {
+			// Minecraft Retakes' team intro: the camera on the lined-up team
+			var pose = dev.countercraft.client.retakes.TeamIntroScreen.camera();
 			setPosition(pose.pos());
 			setRotation(pose.yaw(), pose.pitch());
 			this.detached = true;
@@ -71,6 +80,10 @@ abstract class CameraMixin {
 	@Inject(method = "calculateFov", at = @At("RETURN"), cancellable = true)
 	private void countercraft$scopeZoom(final float partialTick, final CallbackInfoReturnable<Float> cir) {
 		float fov = cir.getReturnValueF();
+		if (dev.countercraft.client.retakes.TeamIntroScreen.camera() != null) {
+			cir.setReturnValue(dev.countercraft.client.retakes.TeamIntroScreen.FOV);
+			return;
+		}
 		if (dev.countercraft.client.death.DeathCam.active()) {
 			cir.setReturnValue(fov * dev.countercraft.client.death.DeathCam.pose(partialTick).fovScale());
 			return;

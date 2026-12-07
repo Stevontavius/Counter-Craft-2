@@ -32,12 +32,17 @@ public final class CcOptions {
 
 	/** The HUD paperdoll above the vitals (survival / adventure). */
 	public enum Paperdoll {
-		DISABLED("Disabled"), MINECRAFT("Minecraft Skin"), AGENT("Equipped Agent Skin");
+		DISABLED("Disabled"), MINECRAFT("Minecraft Skin"), MINECRAFT_AGENT("Minecraft Skin, Agent Pose (BETA)"), AGENT("Equipped Agent Skin");
 
 		public final String label;
 
 		Paperdoll(String label) {
 			this.label = label;
+		}
+
+		/** Offered in this launch: Agent Pose only with the experimental features on (-devcc, {@link dev.countercraft.client.Experimental}). */
+		public boolean available() {
+			return this != MINECRAFT_AGENT || dev.countercraft.client.Experimental.on();
 		}
 	}
 
@@ -165,6 +170,12 @@ public final class CcOptions {
 	private static Paperdoll paperdoll = Paperdoll.DISABLED;
 	private static boolean hotbarRarity;
 	private static boolean xray;
+	/** CS2's bullet holes on the blocks shot (off by default). */
+	private static boolean bulletHoles;
+	/** CS2's blood when a player is shot (CS2's violence_hblood, on by default). */
+	private static boolean blood = true;
+	/** A tracer on every bullet (true, the default), or only on CS2's every Nth (vdata m_nTracerFrequency: rifles and SMGs every 3rd). */
+	private static boolean everyTracer = true;
 	private static boolean teamList = true;
 	private static PlayerList playerList = new PlayerList();
 
@@ -191,6 +202,9 @@ public final class CcOptions {
 				compass = j.has("show_compass") && j.get("show_compass").getAsBoolean();
 				hotbarRarity = j.has("hotbar_rarity") && j.get("hotbar_rarity").getAsBoolean();
 				xray = j.has("xray") && j.get("xray").getAsBoolean();
+				bulletHoles = j.has("bullet_holes") && j.get("bullet_holes").getAsBoolean();
+				blood = !j.has("blood") || j.get("blood").getAsBoolean();
+				everyTracer = !j.has("every_tracer") || j.get("every_tracer").getAsBoolean();
 				teamList = !j.has("team_list") || j.get("team_list").getAsBoolean();
 				if (j.has("player_list")) {
 					playerList = GSON.fromJson(j.get("player_list"), PlayerList.class).fixed();
@@ -238,6 +252,9 @@ public final class CcOptions {
 			j.addProperty("kill_feed", killFeed);
 			j.addProperty("show_compass", compass);
 			j.addProperty("hotbar_rarity", hotbarRarity);
+			j.addProperty("bullet_holes", bulletHoles);
+			j.addProperty("blood", blood);
+			j.addProperty("every_tracer", everyTracer);
 			j.addProperty("xray", xray);
 			j.addProperty("team_list", teamList);
 			j.add("player_list", GSON.toJsonTree(playerList));
@@ -360,14 +377,51 @@ public final class CcOptions {
 		return playerList;
 	}
 
+	/** The paperdoll (Agent Pose, a BETA feature, is the plain Minecraft skin without -devcc; the choice is kept). */
 	public static Paperdoll paperdoll() {
 		load();
-		return paperdoll;
+		return paperdoll.available() ? paperdoll : Paperdoll.MINECRAFT;
 	}
 
 	public static void setPaperdoll(Paperdoll p) {
 		load();
 		paperdoll = p;
+	}
+
+	public static boolean bulletHoles() {
+		load();
+		return bulletHoles;
+	}
+
+	public static void setBulletHoles(boolean on) {
+		load();
+		bulletHoles = on;
+		if (!on) {
+			dev.countercraft.client.fx.BulletHoles.clear();
+		}
+	}
+
+	public static boolean blood() {
+		load();
+		return blood;
+	}
+
+	public static void setBlood(boolean on) {
+		load();
+		blood = on;
+		if (!on) {
+			dev.countercraft.client.fx.BloodFx.clear();
+		}
+	}
+
+	public static boolean everyTracer() {
+		load();
+		return everyTracer;
+	}
+
+	public static void setEveryTracer(boolean on) {
+		load();
+		everyTracer = on;
 	}
 
 	public static boolean firstPersonLegs() {
@@ -472,6 +526,7 @@ public final class CcOptions {
 	public static void setAntiAliasing(AntiAliasing aa) {
 		load();
 		antiAliasing = aa;
+		dev.countercraft.client.shaders.CcShaders.syncAntiAliasing(); // CC2 Shaders' anti-aliasing is this setting too
 	}
 
 	public static TextureQuality textureQuality() {

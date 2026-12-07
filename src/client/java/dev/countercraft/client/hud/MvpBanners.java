@@ -114,7 +114,7 @@ public final class MvpBanners {
 		WinPanel.draw(g, w, h, t, b.title().toUpperCase(Locale.ROOT), b.label(), b.accent(), fill, alpha);
 		var conn = Minecraft.getInstance().getConnection();
 		var info = conn == null ? null : conn.getPlayerInfo(b.name());
-		WinPanel.mvp(g, w, h, t, info == null ? null : info.getSkin(), b.description(), b.name(), MusicKit.name(b.kit()), b.accent(), fill, alpha);
+		WinPanel.mvp(g, w, h, t, info == null ? null : info.getSkin(), b.description(), b.name(), MusicKit.name(b.kit()), b.kit(), b.accent(), fill, alpha);
 	}
 
 	/** A compact MVP card for your own advancement: icon, label, title, description. */
@@ -129,7 +129,8 @@ public final class MvpBanners {
 		float bh = 64 * k;
 		float slide = (float) Math.min(1.0, t / 0.25);
 		float x0 = w / 2f - bw / 2;
-		float y = 112 * k - (1 - slide) * 16 * k;
+		// (under Minecraft Retakes' round clock when there is one)
+		float y = Math.max(112 * k, dev.countercraft.client.retakes.RoundHud.bottom(h) + 10 * k) - (1 - slide) * 16 * k;
 		int a = Math.round(alpha * 255) << 24;
 		g.fill((int) x0, (int) y, (int) (x0 + bw), (int) (y + bh), (Math.round(alpha * 0xD8) << 24) | 0x101214);
 		g.fill((int) x0, (int) y, (int) (x0 + 4 * k), (int) (y + bh), a | (b.accent() & 0xFFFFFF));

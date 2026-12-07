@@ -22,6 +22,8 @@ import kv3
 
 # the default agents' voices: T Phoenix, CT SAS (items_game customplayer_*_map_based vo folders)
 AGENTS = ("phoenix", "sas")
+# talker concepts the mod plays beside the chat wheel's and the radio's (the T's "Planting the bomb" as they plant)
+EXTRA_CONCEPTS = ("PlantingBomb",)
 CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 ICON = 64
 
@@ -124,7 +126,7 @@ def convert_voice(cs2, assets, add_sound, log, AGENT):
     concepts = talker_concepts(next(tdir.rglob(f"{AGENT}.vrr")).read_text(encoding="utf-8"), AGENT)
     add_vo = soundevents(cs2, f"soundevents/vo/agents/game_sounds_{AGENT}.vsndevts", add_sound)
 
-    wanted = {c: v for c, v in concepts.items() if c.startswith("CW.") or c.startswith("Radio.")}
+    wanted = {c: v for c, v in concepts.items() if c.startswith("CW.") or c.startswith("Radio.") or c in EXTRA_CONCEPTS}
     radio = {}
     for concept, lines in sorted(wanted.items()):
         out = []
@@ -137,6 +139,36 @@ def convert_voice(cs2, assets, add_sound, log, AGENT):
     (assets / "radio").mkdir(parents=True, exist_ok=True)
     (assets / "radio" / f"{AGENT}.json").write_text(json.dumps(radio, indent=1))
     log(f"radio: {len(radio)} {AGENT} concepts, {sum(len(v) for v in radio.values())} lines")
+
+
+def add_concepts(cs2, assets, add_sound, log):
+    """Packs converted before: EXTRA_CONCEPTS (the T's planting line) added to each voice's radio/<voice>.json."""
+    n = 0
+    for f in sorted((assets / "radio").glob("*.json")):
+        v = f.stem
+        if v == "chatwheel":
+            continue
+        radio = json.loads(f.read_text())
+        if all(c in radio for c in EXTRA_CONCEPTS):
+            continue
+        try:
+            tdir = cs2.export(f"scripts/talker/{v}.vrr_c", "ui")
+            found = talker_concepts(next(tdir.rglob(f"{v}.vrr")).read_text(encoding="utf-8"), v)
+            add_vo = soundevents(cs2, f"soundevents/vo/agents/game_sounds_{v}.vsndevts", add_sound)
+        except Exception as e:  # noqa: BLE001
+            log(f"  ! voice {v}: {e!r}")
+            continue
+        for c in EXTRA_CONCEPTS:
+            out = []
+            for ev, odds in found.get(c, []):
+                sid = add_vo(ev)
+                if sid:
+                    out.append([sid, odds])
+            if out:
+                radio[c] = out
+                n += len(out)
+        f.write_text(json.dumps(radio, indent=1))
+    log(f"radio: {n} lines added ({', '.join(EXTRA_CONCEPTS)})")
 
 
 def convert_ui(cs2, assets, add_sound, log):

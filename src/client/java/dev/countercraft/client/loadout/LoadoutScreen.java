@@ -46,9 +46,9 @@ public final class LoadoutScreen extends Screen {
 	private int dropdown;
 	private String hoveredOption;
 	private float scroll;
-	/** The item list's search text (CS2 inventory search, inv_search_placeholder "Search Items"). */
+	/** The item list's search text (CS2 inventory search, inv_search_placeholder "Search Items"), and whether you're typing in it. */
 	private String query = "";
-	private net.minecraft.client.gui.components.EditBox search;
+	private boolean searching;
 	private long poseSince = System.nanoTime();
 	private String posed = "";
 
@@ -60,25 +60,51 @@ public final class LoadoutScreen extends Screen {
 		}
 	}
 
-	@Override
-	protected void init() {
+	/** The search box: x, y, w, h (left of the sort dropdown). */
+	private float[] searchBox() {
 		float k = k();
-		int h = Math.max(16, Math.round(28 * k));
-		int w = Math.round(260 * k);
-		int x = Math.round(width - 32 * k - 200 * k - 40 * k) - w;
-		search = new net.minecraft.client.gui.components.EditBox(font, x, Math.round(listTop()), w, h, Component.literal("Search Items"));
-		search.setHint(Component.literal("Search Items").withColor(0xFF8A8A8A));
-		search.setValue(query);
-		search.setResponder(text -> {
-			query = text;
-			scroll = 0;
-		});
-		addRenderableWidget(search);
+		return new float[] {width - 32 * k - 200 * k - 40 * k - 260 * k, listTop(), 260 * k, 28 * k};
+	}
+
+	private void setQuery(String q) {
+		query = q;
+		scroll = 0;
+	}
+
+	@Override
+	public boolean charTyped(net.minecraft.client.input.CharacterEvent e) {
+		if (searching && e.isAllowedChatCharacter()) {
+			setQuery(query + e.codepointAsString());
+			return true;
+		}
+		return super.charTyped(e);
+	}
+
+	@Override
+	public boolean keyPressed(net.minecraft.client.input.KeyEvent e) {
+		if (!searching) {
+			return super.keyPressed(e);
+		}
+		int key = e.key();
+		if (e.isEscape() || key == com.mojang.blaze3d.platform.InputConstants.KEY_RETURN || key == com.mojang.blaze3d.platform.InputConstants.KEY_NUMPADENTER) {
+			searching = false;
+		} else if (key == com.mojang.blaze3d.platform.InputConstants.KEY_BACKSPACE && !query.isEmpty()) {
+			setQuery(e.hasControlDown() ? "" : query.substring(0, query.offsetByCodePoints(query.length(), -1)));
+		} else if (e.isPaste()) {
+			setQuery(query + minecraft.keyboardHandler.getClipboard().replaceAll("[\\r\\n\\t]", " "));
+		}
+		return true; // typing: nothing else takes the keys
 	}
 
 	@Override
 	public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
-		g.fill(0, 0, width, height, 0xF0101214);
+		CsUi.backdrop(g, width, height);
+	}
+
+	private static final net.minecraft.resources.Identifier BACK_ICON = dev.countercraft.CounterCraft.id("textures/gui/icons/cancel.png");
+
+	private float[] backButton() {
+		return CsUi.headerButtons(new String[] {"BACK"}, new net.minecraft.resources.Identifier[] {BACK_ICON}, width, k(), uiH())[0];
 	}
 
 	/**
@@ -148,9 +174,10 @@ public final class LoadoutScreen extends Screen {
 		hoveredItem = null;
 		hoveredSlot = null;
 		hoveredRow = -1;
-		CsUi.text(g, "LOADOUT", 40 * k, 20 * k, 32, uiH(), 0xFFFFFFFF, -1);
-		boolean backHover = mouseY < slotsTop() && mouseX > width - 200 * k;
-		CsUi.text(g, "BACK", width - 40 * k, 24 * k, 24, uiH(), backHover ? 0xFFFFFFFF : 0xFFBFBFBF, 1);
+		CsUi.header(g, "LOADOUT", width, k, uiH());
+		float[] back = backButton();
+		CsUi.button(g, back, BACK_ICON, "BACK", CsUi.hover("loadout:back", dropdown == 0 && CsUi.inside(mouseX, mouseY, back[0], back[1], back[2], back[3])),
+				Teams.CT.equals(team) ? CsUi.CT_COLOR : CsUi.T_COLOR, false, true, k, uiH());
 		g.fill(0, (int) slotsTop(), width, (int) (slotsTop() + slotsHeight()), 0x40000000);
 		g.fill(0, (int) (slotsTop() + slotsHeight()), width, (int) (slotsTop() + slotsHeight()) + 1, 0x1AFFFFFF);
 		// the other team behind, the selected one in front
@@ -281,10 +308,11 @@ public final class LoadoutScreen extends Screen {
 	private void equipColumn(GuiGraphicsExtractor g, String t, int c, String title, List<Loadouts.Fixed> items, float top) {
 		float k = k();
 		float[] col = column(t, c);
-		CsUi.text(g, title, col[0] + col[1] / 2, top + 4 * k, CsUi.fitSize(title, col[1], 14, uiH()), uiH(), 0x80000000 | 0xFFFFFF, 0);
+		int color = Teams.CT.equals(t) ? CsUi.CT_COLOR : CsUi.T_COLOR;
+		CsUi.text(g, title, col[0] + col[1] / 2, top + 4 * k, CsUi.fitSize(title, col[1], 14, uiH()), uiH(), 0xA0000000 | color & 0xFFFFFF, 0);
 		List<String> mine = new ArrayList<>();
 		for (Loadouts.Fixed f : items) {
-			if (f.teams().contains(t) && !f.item().equals("item_defuser")) { // a C4 test item, not a loadout
+			if (f.teams().contains(t) && !f.item().equals("item_defuser")) { // bought in the buy menu, not part of a loadout
 				mine.add(f.item());
 			}
 		}
@@ -572,24 +600,38 @@ public final class LoadoutScreen extends Screen {
 		float[] sc = control(3);
 		CsUi.image(g, SORT_ICON, sc[0] - 24 * k, top + 6 * k, 16 * k, 16 * k, 56, 56, 0xFFBFBFBF);
 		dropButton(g, 3, label(options(3), sort), mouseX, mouseY);
+		// the search box, like the dropdowns (the text's end shows when it's longer than the box)
+		float[] sb = searchBox();
+		int accent = Teams.CT.equals(team) ? CsUi.CT_COLOR : CsUi.T_COLOR;
+		CsUi.field(g, sb, CsUi.hover("loadout:search", !menuOpen && CsUi.inside(mouseX, mouseY, sb[0], sb[1], sb[2], sb[3])), searching, accent, k);
+		String caret = searching && System.currentTimeMillis() / 500 % 2 == 0 ? "_" : "";
+		String shown = query;
+		while (!shown.isEmpty() && CsUi.textWidth(shown + "_", 14, uiH()) > sb[2] - 20 * k) {
+			shown = shown.substring(shown.offsetByCodePoints(0, 1));
+		}
+		boolean hint = query.isEmpty() && !searching;
+		CsUi.text(g, hint ? "Search Items" : shown + caret, sb[0] + 10 * k, sb[1] + 7 * k, 14, uiH(), hint ? 0xFF8A8A8A : 0xFFFFFFFF, -1);
 		// the open menu on top
 		if (menuOpen) {
 			float[] c = control(dropdown == 2 ? 1 : dropdown == 1 ? 0 : 3);
 			List<String[]> opts = options(dropdown);
-			float oy = c[1] + c[3];
-			g.fill((int) c[0], (int) oy, (int) (c[0] + c[2]), (int) (oy + opts.size() * 26 * k), 0xF5202326);
+			float oy = c[1] + c[3] + 2 * k;
+			int x0 = Math.round(c[0]), x1 = Math.round(c[0] + c[2]);
+			g.fill(x0, Math.round(oy), x1, Math.round(oy + opts.size() * 26 * k), 0xF8181A1D);
+			g.outline(x0, Math.round(oy), x1 - x0, Math.round(opts.size() * 26 * k), 0x30FFFFFF);
 			for (int i = 0; i < opts.size(); i++) {
 				float y = oy + i * 26 * k;
 				boolean hover = CsUi.inside(mouseX, mouseY, c[0], y, c[2], 26 * k);
 				if (hover) {
-					g.fill((int) c[0], (int) y, (int) (c[0] + c[2]), (int) (y + 26 * k), 0x40FFFFFF);
+					g.fill(x0, Math.round(y), x1, Math.round(y + 26 * k), 0x30FFFFFF);
+					g.fill(x0, Math.round(y), x0 + Math.max(1, Math.round(3 * k)), Math.round(y + 26 * k), 0xFF000000 | accent & 0xFFFFFF);
 					hoveredOption = opts.get(i)[0];
 				}
-				CsUi.text(g, opts.get(i)[1], c[0] + 10 * k, y + 6 * k, 14, uiH(), 0xFFFFFFFF, -1);
+				CsUi.text(g, opts.get(i)[1], c[0] + 12 * k, y + 7 * k, 14, uiH(), 0xFFFFFFFF, -1);
 			}
 		}
 		if (hoveredSlot != null) {
-			CsUi.text(g, hoveredSlot, mouseX + 12, mouseY - 4, 14, uiH(), 0xFFFFFFFF, -1);
+			CsUi.tooltip(g, hoveredSlot, mouseX, mouseY, k, uiH(), width);
 		}
 	}
 
@@ -597,9 +639,10 @@ public final class LoadoutScreen extends Screen {
 		float k = k();
 		float[] c = control(control);
 		boolean hover = dropdown == 0 && CsUi.inside(mouseX, mouseY, c[0], c[1], c[2], c[3]);
-		g.fill((int) c[0], (int) c[1], (int) (c[0] + c[2]), (int) (c[1] + c[3]), hover ? 0x40FFFFFF : 0x26FFFFFF);
+		boolean open = dropdown == (control == 0 ? 1 : control == 1 ? 2 : 3);
+		CsUi.field(g, c, CsUi.hover("loadout:drop" + control, hover), open, Teams.CT.equals(team) ? CsUi.CT_COLOR : CsUi.T_COLOR, k);
 		CsUi.text(g, text, c[0] + 10 * k, c[1] + 7 * k, 14, uiH(), 0xFFFFFFFF, -1);
-		CsUi.text(g, "\u25BC", c[0] + c[2] - 10 * k, c[1] + 8 * k, 10, uiH(), 0xFFBFBFBF, 1);
+		CsUi.text(g, open ? "\u25B2" : "\u25BC", c[0] + c[2] - 10 * k, c[1] + 8 * k, 10, uiH(), 0xFFBFBFBF, 1);
 	}
 
 	/** A cosmetic's CS2 thumbnail (the team's equipped agent / knife, or CS2's default; the music kit). */
@@ -761,7 +804,13 @@ public final class LoadoutScreen extends Screen {
 			return super.mouseClicked(e, doubleClick);
 		}
 		float k = k();
-		if (e.y() < slotsTop() && e.x() > width - 200 * k) {
+		float[] sb = searchBox();
+		searching = dropdown == 0 && CsUi.inside(e.x(), e.y(), sb[0], sb[1], sb[2], sb[3]);
+		if (searching) {
+			return true;
+		}
+		float[] back = backButton();
+		if (dropdown == 0 && CsUi.inside(e.x(), e.y(), back[0], back[1], back[2], back[3])) {
 			onClose();
 			return true;
 		}

@@ -12,12 +12,13 @@ import net.minecraft.world.item.ItemStack;
 
 /**
  * Client side of CS mode ({@link CsInventory}): the toggle key, CS2's slot keys (1 primary, 2 pistol, 3 knife,
- * 4 cycles the grenades, 5 the C4 (CS2's) and the Zeus), lastinv (Q: the weapon held before) and scrolling through the filled slots, and CS2's
+ * 4 cycles the grenades, 5 the C4 (CS2's) and the Zeus; Minecraft Retakes' 6 cycles the Minecraft items bought there,
+ * held over the CS slot), lastinv (Q: the weapon held before) and scrolling through the filled slots, and CS2's
  * weapon list (panorama hudweaponselection) drawn instead of the hotbar: one row per slot at the right edge, the
  * selected weapon's icon bigger and brighter with its name, in the team colour, easing between selections.
  */
 public final class CsHotbar {
-	/** CS2 rows: key 1-5 and the CS slots they hold (5: the C4, when its test slot is open, then the Zeus). */
+	/** CS2 rows: key 1-5 and the CS slots they hold (5: the C4, then the Zeus). */
 	private static final int[][] ROWS = {{CsInventory.PRIMARY}, {CsInventory.SECONDARY}, {CsInventory.KNIFE},
 			{CsInventory.GRENADE0, CsInventory.GRENADE0 + 1, CsInventory.GRENADE0 + 2, CsInventory.GRENADE0 + 3}, {CsInventory.C4, CsInventory.ZEUS}};
 	/** Scroll order through the CS slots. */
@@ -40,7 +41,8 @@ public final class CsHotbar {
 			return;
 		}
 		while (GunKeys.CS_MODE.consumeClick()) {
-			if (mc.gui.screen() == null) {
+			// (Minecraft Retakes: no Minecraft hotbar to switch to)
+			if (mc.gui.screen() == null && !dev.countercraft.client.retakes.RetakesClient.inMatch()) {
 				ClientPlayNetworking.send(CsModePayload.INSTANCE);
 			}
 		}
@@ -70,22 +72,64 @@ public final class CsHotbar {
 			current = sel;
 		}
 		while (GunKeys.LAST_WEAPON.consumeClick()) {
-			if (mc.gui.screen() == null && previous >= 0 && previous < ORDER.length && previous != sel && !d.get(previous).isEmpty()) {
+			if (mc.gui.screen() != null) {
+				continue;
+			}
+			if (CsInventory.mcHeld(mc.player) >= 0) {
+				holdMc(d, -1); // back to the weapon under the Minecraft item
+			} else if (previous >= 0 && previous < ORDER.length && previous != sel && !d.get(previous).isEmpty()) {
 				mc.player.getInventory().setSelectedSlot(previous);
 			}
 		}
 		var keys = mc.options.keyHotbarSlots;
 		for (int i = 0; i < keys.length; i++) {
 			while (keys[i].consumeClick()) {
-				if (mc.gui.screen() != null || i >= ROWS.length) {
+				if (mc.gui.screen() != null) {
+					continue;
+				}
+				if (i == ROWS.length) {
+					cycleMc(mc, d);
+					continue;
+				}
+				if (i > ROWS.length) {
 					continue;
 				}
 				int target = pick(d, i, mc.player.getInventory().getSelectedSlot());
 				if (target >= 0) {
 					mc.player.getInventory().setSelectedSlot(target);
+					if (CsInventory.mcHeld(mc.player) >= 0) {
+						holdMc(d, -1);
+					}
 				}
 			}
 		}
+	}
+
+	/** The Minecraft hotbar slots holding a bought item key 6 can hold ({@link dev.countercraft.retakes.McItems}). */
+	private static java.util.List<Integer> mcSlots(Minecraft mc) {
+		java.util.List<Integer> out = new java.util.ArrayList<>();
+		for (int s = 0; s < 9; s++) {
+			if (dev.countercraft.retakes.McItems.holdable(mc.player.getInventory().getItem(s))) {
+				out.add(s);
+			}
+		}
+		return out;
+	}
+
+	/** Key 6: the next bought Minecraft item, in hand over the CS slot. */
+	private static void cycleMc(Minecraft mc, CsInventory.Data d) {
+		java.util.List<Integer> slots = mcSlots(mc);
+		if (slots.isEmpty()) {
+			return;
+		}
+		int at = slots.indexOf(CsInventory.mcHeld(mc.player));
+		holdMc(d, slots.get((at + 1) % slots.size()));
+	}
+
+	/** Hold that Minecraft hotbar slot's item (-1: the CS slot again), here at once and on the server. */
+	private static void holdMc(CsInventory.Data d, int slot) {
+		d.mcHeld = slot;
+		ClientPlayNetworking.send(new dev.countercraft.net.HoldMcPayload(slot));
 	}
 
 	/** A grenade key: the first slot holding one of {@code ids}, in the CS slots (CS mode) or the Minecraft hotbar. */
@@ -129,6 +173,9 @@ public final class CsHotbar {
 		}
 		CsInventory.Data d = CsInventory.of(mc.player);
 		int cur = mc.player.getInventory().getSelectedSlot();
+		if (CsInventory.mcHeld(mc.player) >= 0) {
+			holdMc(d, -1); // (scrolling goes through the CS slots)
+		}
 		int step = dy > 0 ? -1 : 1;
 		for (int n = 1; n <= ORDER.length; n++) {
 			int s = Math.floorMod(cur + step * n, ORDER.length);
@@ -156,11 +203,13 @@ public final class CsHotbar {
 		int tc = Teams.CT.equals(Teams.of(mc.player)) ? CsUi.CT_COLOR : CsUi.T_COLOR;
 		boolean rarity = dev.countercraft.client.options.CcOptions.hotbarRarity();
 		CsInventory.Data d = CsInventory.of(mc.player);
-		int sel = mc.player.getInventory().getSelectedSlot();
+		int sel = CsInventory.heldSlot(mc.player);
+		java.util.List<Integer> mcSlots = mcSlots(mc);
+		int rows = ROWS.length + (mcSlots.isEmpty() ? 0 : 1);
 		float rowH = 64 * k;
 		float right = w - 24 * k;
-		float y = h * 0.62f - ROWS.length * rowH / 2;
-		dev.countercraft.client.hud.HudSpace.mark(dev.countercraft.client.hud.HudSpace.Panel.CS_HOTBAR, y, y + ROWS.length * rowH);
+		float y = h * 0.62f - rows * rowH / 2;
+		dev.countercraft.client.hud.HudSpace.mark(dev.countercraft.client.hud.HudSpace.Panel.CS_HOTBAR, y, y + rows * rowH);
 		for (int r = 0; r < ROWS.length; r++) {
 			boolean any = false;
 			float rowSel = 0f;
@@ -218,6 +267,35 @@ public final class CsHotbar {
 			int numAlpha = Math.round(0xA0 + 0x5F * rowSel);
 			CsUi.text(g, Integer.toString(r + 1), right, y + 6 * k, 16, h, numAlpha << 24 | (rowSel > 0.5f ? tc : 0xA0A0A0) & 0xFFFFFF, 1);
 			y += rowH;
+		}
+		if (!mcSlots.isEmpty()) {
+			// key 6: the bought Minecraft items (their own item icons), the held one bigger and named
+			int held = CsInventory.mcHeld(mc.player);
+			float rowSel = CsUi.hover("cs_hotbar_mc", held >= 0);
+			if (rowSel > 0f) {
+				band(g, right - 420 * k, y + 4 * k, right + 16 * k, y + rowH - 4 * k, rowSel, tc);
+			}
+			float x = right - 24 * k;
+			String selectedName = null;
+			for (int s : mcSlots) {
+				ItemStack st = mc.player.getInventory().getItem(s);
+				float e = CsUi.hover("cs_hotbar_mc" + s, s == held);
+				float size = 40 * k * (0.8f + 0.2f * e);
+				float iy = y + (rowH - size) / 2;
+				dev.countercraft.client.hud.VitalsHud.item(g, st, x - size, iy, size, 0.6f + 0.4f * e);
+				if (st.getCount() > 1) {
+					CsUi.text(g, Integer.toString(st.getCount()), x, iy + size - 10 * k, 12, h, 0xFFFFFFFF, 1);
+				}
+				x -= size + 8 * k;
+				if (s == held) {
+					selectedName = st.getHoverName().getString();
+				}
+			}
+			if (selectedName != null) {
+				CsUi.text(g, selectedName, x - 4 * k, y + rowH / 2 - 7 * k, 16, h, tc, 1);
+			}
+			int numAlpha = Math.round(0xA0 + 0x5F * rowSel);
+			CsUi.text(g, Integer.toString(ROWS.length + 1), right, y + 6 * k, 16, h, numAlpha << 24 | (rowSel > 0.5f ? tc : 0xA0A0A0) & 0xFFFFFF, 1);
 		}
 	}
 

@@ -58,6 +58,11 @@ public final class KillFeed {
 		return ICONS.get(name);
 	}
 
+	/** Every kill feed icon the pack has (waypoint icons). */
+	public static java.util.Set<String> iconNames() {
+		return java.util.Collections.unmodifiableSet(ICONS.keySet());
+	}
+
 	public static void reload(ResourceManager rm) {
 		ICONS.clear();
 		try (var in = rm.open(CounterCraft.id("hud/killfeed.json"))) {

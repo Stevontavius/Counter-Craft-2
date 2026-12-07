@@ -58,7 +58,7 @@ import org.slf4j.LoggerFactory;
 public class CounterCraft implements ModInitializer {
 	public static final String MOD_ID = "countercraft";
 	/** The release name players see ("BETA 1.1"); the jar's version (fabric.mod.json) stays a plain number for Fabric and the build. */
-	public static final String RELEASE = "BETA 1.3.1";
+	public static final String RELEASE = "BETA 1.4";
 	public static final Logger LOG = LoggerFactory.getLogger(MOD_ID);
 
 	/** Damage types (data/countercraft/damage_type/*.json); all bypass vanilla armor and i-frames, like CS2. */
@@ -90,9 +90,9 @@ public class CounterCraft implements ModInitializer {
 	/** A planted C4 (a test for a future PvE mode). */
 	public static final EntityType<dev.countercraft.gun.PlantedC4> PLANTED_C4 = Registry.register(BuiltInRegistries.ENTITY_TYPE,
 			id("planted_c4"), EntityType.Builder.<dev.countercraft.gun.PlantedC4>of(dev.countercraft.gun.PlantedC4::new, MobCategory.MISC)
-					.sized(0.5f, 0.2f).clientTrackingRange(10).updateInterval(20).noSave()
+					.sized(0.5f, 0.2f).clientTrackingRange(12).updateInterval(20).noSave()
 					.build(ResourceKey.create(Registries.ENTITY_TYPE, id("planted_c4"))));
-	/** The C4 (a test: {@code /cc give beta c4} with {@code /beta test_c4 1}). */
+	/** The C4: crafted, from the creative tab, or {@code /cc give c4}. */
 	public static Item C4;
 
 	/** CS2 run speed with the knife out; guns scale movement by maxSpeed / this. */
@@ -100,6 +100,25 @@ public class CounterCraft implements ModInitializer {
 
 	/** Gun items by weapon id, in buy-menu order. */
 	public static final Map<String, GunItem> GUNS = new LinkedHashMap<>();
+	/**
+	 * Counter-Craft's Minecraft Retakes (ALPHA) game mode, picked when the world is made (with experimental features
+	 * on: the client's -devcc launch flag): survival rules, and the C4 keeps its own blast. Off (survival, hardcore), the C4 goes off 2.5x bigger and
+	 * craters the ground ({@link dev.countercraft.gun.PlantedC4#SURVIVAL_SCALE}).
+	 */
+	public static final net.minecraft.world.level.gamerules.GameRule<Boolean> RETAKES = net.fabricmc.fabric.api.gamerule.v1.GameRuleBuilder
+			.forBoolean(false).category(net.minecraft.world.level.gamerules.GameRuleCategory.MISC).buildAndRegister(id("retakes"));
+
+	/**
+	 * Whether a C4 damages the terrain (on by default, as mob griefing is): off, a survival bomb blows no crater (nor
+	 * scorches the ground); its blast, damage and effects are the same.
+	 */
+	public static final net.minecraft.world.level.gamerules.GameRule<Boolean> BOMB_GRIEFING = net.fabricmc.fabric.api.gamerule.v1.GameRuleBuilder
+			.forBoolean(true).category(net.minecraft.world.level.gamerules.GameRuleCategory.MISC).buildAndRegister(id("bomb_griefing"));
+
+	/** This world is a Minecraft Retakes one. */
+	public static boolean retakes(net.minecraft.server.level.ServerLevel level) {
+		return level.getGameRules().get(RETAKES);
+	}
 	public static final Map<String, KnifeItem> KNIVES = new LinkedHashMap<>();
 	public static final Map<String, GrenadeItem> GRENADES = new LinkedHashMap<>();
 	private static final Map<String, SoundEvent> SOUNDS = new LinkedHashMap<>();
@@ -148,7 +167,6 @@ public class CounterCraft implements ModInitializer {
 		sound("weapon.knife.hitwall");
 		sound("weapon.knife.stab");
 		sound("molotov.extinguish");
-		dev.countercraft.command.BetaCommand.init();
 		dev.countercraft.block.SurfRamps.init();
 		Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, id("weapons"), FabricCreativeModeTab.builder()
 				.title(Component.translatable("itemGroup.countercraft.weapons"))
@@ -157,6 +175,7 @@ public class CounterCraft implements ModInitializer {
 					GUNS.values().forEach(output::accept);
 					KNIVES.values().forEach(output::accept);
 					GRENADES.values().forEach(output::accept);
+					output.accept(C4);
 				})
 				.build());
 
@@ -175,14 +194,39 @@ public class CounterCraft implements ModInitializer {
 		});
 		PayloadTypeRegistry.serverboundPlay().register(ThrowPayload.TYPE, ThrowPayload.CODEC);
 		ServerPlayNetworking.registerGlobalReceiver(ThrowPayload.TYPE, (payload, context) -> {
-			ItemStack stack = context.player().getMainHandItem();
-			if (stack.getItem() instanceof GrenadeItem grenade && Deploy.ready(context.player()) && dev.countercraft.team.CsInventory.active(context.player())
-					&& canAct(context.player())) {
-				grenade.throwGrenade(context.player(), stack, payload);
+			var player = context.player();
+			if (!dev.countercraft.team.CsInventory.active(player) || !canAct(player)) {
+				return;
+			}
+			ItemStack stack = player.getMainHandItem();
+			int held = player.getInventory().getSelectedSlot();
+			if (payload.slot() == held && stack.getItem() instanceof GrenadeItem grenade && Deploy.ready(player)) {
+				grenade.throwGrenade(player, stack, payload, true);
+				return;
+			}
+			// let go, then switched straight to another weapon: the throw was already on its way
+			if (payload.slot() >= 0 && payload.slot() < dev.countercraft.team.CsInventory.SIZE && payload.slot() != held) {
+				ItemStack left = dev.countercraft.team.CsInventory.of(player).get(payload.slot());
+				if (left.getItem() instanceof GrenadeItem grenade && Deploy.justLeft(player, payload.slot(), left.getItem())) {
+					Deploy.thrownLeft(player);
+					grenade.throwGrenade(player, left, payload, false);
+					dev.countercraft.team.CsInventory.markDirty(player);
+				}
 			}
 		});
 		PayloadTypeRegistry.clientboundPlay().register(FlashPayload.TYPE, FlashPayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(ShotFxPayload.TYPE, ShotFxPayload.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.HitReactPayload.TYPE, dev.countercraft.net.HitReactPayload.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.KnifeMarkPayload.TYPE, dev.countercraft.net.KnifeMarkPayload.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.SmokeBlastPayload.TYPE, dev.countercraft.net.SmokeBlastPayload.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.FireAreaPayload.TYPE, dev.countercraft.net.FireAreaPayload.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.HeBlastPayload.TYPE, dev.countercraft.net.HeBlastPayload.CODEC);
+		// a player coming into range of a burning molotov gets its fire's cells
+		net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents.START_TRACKING.register((entity, player) -> {
+			if (entity instanceof dev.countercraft.gun.GrenadeEntity g) {
+				g.sendFireTo(player);
+			}
+		});
 		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.ShockPayload.TYPE, dev.countercraft.net.ShockPayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.C4Payload.TYPE, dev.countercraft.net.C4Payload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.BlastMapPayload.TYPE, dev.countercraft.net.BlastMapPayload.CODEC);
@@ -195,8 +239,13 @@ public class CounterCraft implements ModInitializer {
 				case dev.countercraft.net.C4ActionPayload.PLANT_START -> dev.countercraft.gun.C4Item.startPlanting(p);
 				case dev.countercraft.net.C4ActionPayload.PLANT_STOP -> dev.countercraft.gun.C4Item.stopPlanting(p);
 				case dev.countercraft.net.C4ActionPayload.DEFUSE -> {
-					if (p.level().getEntity(payload.target()) instanceof dev.countercraft.gun.PlantedC4 bomb) {
+					if (p.level().getEntity(payload.target()) instanceof dev.countercraft.gun.PlantedC4 bomb && canAct(p)) {
 						bomb.hold(p);
+					}
+				}
+				case dev.countercraft.net.C4ActionPayload.HOSTAGE -> {
+					if (canAct(p)) {
+						dev.countercraft.retakes.Match.holdHostage(p, payload.target());
 					}
 				}
 				default -> {
@@ -215,6 +264,11 @@ public class CounterCraft implements ModInitializer {
 		PayloadTypeRegistry.serverboundPlay().register(PingPayload.TYPE, PingPayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(PingPayload.TYPE, PingPayload.CODEC);
 		ServerPlayNetworking.registerGlobalReceiver(PingPayload.TYPE, (payload, context) -> Radio.ping(context.player(), payload));
+		// waypoints (survival / hardcore): the world's list to everyone, edits from a player
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.WaypointsPayload.TYPE, dev.countercraft.net.WaypointsPayload.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(dev.countercraft.net.WaypointEditPayload.TYPE, dev.countercraft.net.WaypointEditPayload.CODEC);
+		ServerPlayNetworking.registerGlobalReceiver(dev.countercraft.net.WaypointEditPayload.TYPE,
+				(payload, context) -> dev.countercraft.waypoint.Waypoints.edit(context.player(), payload));
 		PayloadTypeRegistry.serverboundPlay().register(dev.countercraft.net.AgentAnimPayload.TYPE, dev.countercraft.net.AgentAnimPayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.AgentAnimPayload.TYPE, dev.countercraft.net.AgentAnimPayload.CODEC);
 		ServerPlayNetworking.registerGlobalReceiver(dev.countercraft.net.AgentAnimPayload.TYPE,
@@ -265,11 +319,13 @@ public class CounterCraft implements ModInitializer {
 			Achievements.join(handler.getPlayer());
 			dev.countercraft.team.TeamLock.join(handler.getPlayer());
 			dev.countercraft.steam.GenuineSkins.join(handler.getPlayer());
+			dev.countercraft.waypoint.Waypoints.sendTo(handler.getPlayer());
 		});
 		dev.countercraft.team.Economy.init();
 		dev.countercraft.team.Assists.init();
 		GrenadeSelfTest.init();
 		SurvivalRecord.init();
+		dev.countercraft.waypoint.Waypoints.init();
 		RunStats.init();
 		AutoRadio.init();
 		ServerTickEvents.END_SERVER_TICK.register(Scoreboard::tick);
@@ -289,6 +345,7 @@ public class CounterCraft implements ModInitializer {
 			Combat.forget(handler.getPlayer().getUUID());
 			Achievements.leave(handler.getPlayer());
 			dev.countercraft.team.TeamLock.leave(handler.getPlayer());
+			dev.countercraft.retakes.Retakes.leave(handler.getPlayer());
 			dev.countercraft.steam.GenuineSkins.leave(handler.getPlayer());
 			GunNoise.leave(handler.getPlayer());
 			Mvp.leave(handler.getPlayer());
@@ -348,11 +405,26 @@ public class CounterCraft implements ModInitializer {
 		ServerTickEvents.END_SERVER_TICK.register(dev.countercraft.bot.TestBots::tick);
 		net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPING.register(dev.countercraft.bot.TestBots::removeAll);
 		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.TeamPromptPayload.TYPE, dev.countercraft.net.TeamPromptPayload.CODEC);
+		// Minecraft Retakes: its setup (pick / vote), the team intro's loading screen and the intro
+		dev.countercraft.retakes.Retakes.init();
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.RetakesSetupPayload.TYPE, dev.countercraft.net.RetakesSetupPayload.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.RetakesLoadingPayload.TYPE, dev.countercraft.net.RetakesLoadingPayload.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.RetakesIntroPayload.TYPE, dev.countercraft.net.RetakesIntroPayload.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.RetakesRoundPayload.TYPE, dev.countercraft.net.RetakesRoundPayload.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.RetakesRoundEndPayload.TYPE, dev.countercraft.net.RetakesRoundEndPayload.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.RetakesPickupPayload.TYPE, dev.countercraft.net.RetakesPickupPayload.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(dev.countercraft.net.RetakesVotePayload.TYPE, dev.countercraft.net.RetakesVotePayload.CODEC);
+		ServerPlayNetworking.registerGlobalReceiver(dev.countercraft.net.RetakesVotePayload.TYPE,
+				(payload, context) -> dev.countercraft.retakes.Retakes.vote(context.player(), payload));
 		PayloadTypeRegistry.clientboundPlay().register(dev.countercraft.net.DaySurvivedPayload.TYPE, dev.countercraft.net.DaySurvivedPayload.CODEC);
 		dev.countercraft.team.CsInventory.init();
 		PayloadTypeRegistry.serverboundPlay().register(dev.countercraft.net.CsModePayload.TYPE, dev.countercraft.net.CsModePayload.CODEC);
 		ServerPlayNetworking.registerGlobalReceiver(dev.countercraft.net.CsModePayload.TYPE,
 				(payload, context) -> dev.countercraft.team.CsInventory.toggle(context.player()));
+		PayloadTypeRegistry.serverboundPlay().register(dev.countercraft.net.HoldMcPayload.TYPE, dev.countercraft.net.HoldMcPayload.CODEC);
+		ServerPlayNetworking.registerGlobalReceiver(dev.countercraft.net.HoldMcPayload.TYPE,
+				(payload, context) -> dev.countercraft.team.CsInventory.holdMc(context.player(), payload.slot()));
+		dev.countercraft.retakes.McItems.init();
 		ServerTickEvents.END_SERVER_TICK.register(dev.countercraft.team.CsInventory::tick);
 		ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> dev.countercraft.team.CsInventory.refreshKnife(handler.getPlayer()));
 		net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents.AFTER_RESPAWN.register(
@@ -381,6 +453,9 @@ public class CounterCraft implements ModInitializer {
 		PayloadTypeRegistry.serverboundPlay().register(dev.countercraft.net.CreativeCsSlotPayload.TYPE, dev.countercraft.net.CreativeCsSlotPayload.CODEC);
 		ServerPlayNetworking.registerGlobalReceiver(dev.countercraft.net.CreativeCsSlotPayload.TYPE,
 				(payload, context) -> dev.countercraft.team.CsInventory.creativeSet(context.player(), payload.slot(), payload.stack()));
+		PayloadTypeRegistry.serverboundPlay().register(dev.countercraft.net.BlastDebugPayload.TYPE, dev.countercraft.net.BlastDebugPayload.CODEC);
+		ServerPlayNetworking.registerGlobalReceiver(dev.countercraft.net.BlastDebugPayload.TYPE,
+				(payload, context) -> dev.countercraft.gun.PlantedC4.watchMaps(context.player(), payload.on()));
 		PayloadTypeRegistry.serverboundPlay().register(dev.countercraft.net.TeamSelectPayload.TYPE, dev.countercraft.net.TeamSelectPayload.CODEC);
 		ServerPlayNetworking.registerGlobalReceiver(dev.countercraft.net.TeamSelectPayload.TYPE,
 				(payload, context) -> {
@@ -400,7 +475,6 @@ public class CounterCraft implements ModInitializer {
 				});
 		CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, selection) -> {
 			CcCommand.register(dispatcher);
-			dev.countercraft.command.BetaCommand.register(dispatcher);
 			ServerCvars.register(dispatcher);
 			Achievements.register(dispatcher);
 			dev.countercraft.bot.TestBots.register(dispatcher);

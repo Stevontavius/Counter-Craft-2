@@ -1,5 +1,6 @@
 package dev.countercraft.client;
 
+import dev.countercraft.client.movement.MovementDebug;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.Minecraft;
@@ -10,7 +11,7 @@ import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.Identifier;
 
 /**
- * Counter-Craft's debug panels (the C4 test's blast debug, the grenade debug) in one stack down the left of the screen,
+ * Counter-Craft's debug panels (the C4 test's blast debug, the grenade debug, the movement debug) in one stack down the left of the screen,
  * in Minecraft's Unifont: each below the last, on into a second column when they run out of room, so they never
  * overlap. Their in-world labels go under them. Hidden while Minecraft's own debug screen (F3) covers that corner.
  */
@@ -36,7 +37,9 @@ public final class DebugPanels {
 		BlastDebug.labels(g);
 		GrenadeTracer.labels(g);
 		List<List<Component>> panels = new ArrayList<>();
-		for (List<Component> p : new List[] {BlastDebug.panel(), GrenadeTracer.panel()}) {
+		// (the movement debug's numbers and graph go under its title)
+		List<Component> movement = MovementDebug.panel();
+		for (List<Component> p : new List[] {BlastDebug.panel(), GrenadeTracer.panel(), movement}) {
 			if (p != null && !p.isEmpty()) {
 				panels.add(p);
 			}
@@ -48,11 +51,12 @@ public final class DebugPanels {
 		int y = top;
 		int column = 0;
 		for (List<Component> p : panels) {
-			int w = 0;
+			boolean extra = p == movement;
+			int w = extra ? MovementDebug.GRAPH_WIDTH : 0;
 			for (Component l : p) {
 				w = Math.max(w, font.width(l));
 			}
-			int h = p.size() * LINE;
+			int h = p.size() * LINE + (extra ? MovementDebug.EXTRA_HEIGHT : 0);
 			if (y > top && y + h > g.guiHeight() - 8) {
 				x += column + GAP + 6;
 				y = top;
@@ -60,9 +64,13 @@ public final class DebugPanels {
 			}
 			g.fill(x - 3, y - 3, x + w + 3, y + h + 1, 0xA0000000);
 			int ly = y;
-			for (Component l : p) {
-				g.text(font, l, x, ly, 0xFFFFFFFF, true);
+			for (int i = 0; i < p.size(); i++) {
+				g.text(font, p.get(i), x, ly, 0xFFFFFFFF, true);
 				ly += LINE;
+				if (i == 0 && extra) {
+					MovementDebug.drawExtra(g, x, ly, w);
+					ly += MovementDebug.EXTRA_HEIGHT;
+				}
 			}
 			column = Math.max(column, w);
 			y += h + GAP + 4;

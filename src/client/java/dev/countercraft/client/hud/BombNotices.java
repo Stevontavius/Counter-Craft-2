@@ -21,6 +21,8 @@ import net.minecraft.resources.Identifier;
  * </ul></li>
  * <li>News at the top left for everyone: "&lt;planter&gt; planted the bomb", with a red strip down its left side and the
  * C4. It sits under the money panel, and the debug panels go under it, so it never covers another panel.</li>
+ * <li>Planted in water (it shorts out and goes off within seconds), Counter-Craft's own: the alert says so ("C4 SHORT
+ * CIRCUIT"), and so does the news ("planted the bomb underwater").</li>
  * <li>While a bomb is planted: CS2's team counter bomb at the top of the screen (under the compass when that's on;
  * the boss bars go below it). Its rays flash red with each beep, and blink hard on and off in the last seconds.</li>
  * </ul>
@@ -42,6 +44,7 @@ public final class BombNotices {
 	private static long alertAt;
 	private static String newsName;
 	private static String newsTeam;
+	private static boolean newsWater;
 	private static long newsAt;
 	/** A bomb is planted (as the news said), since when (System.nanoTime). */
 	private static long plantedAt = -1;
@@ -56,10 +59,12 @@ public final class BombNotices {
 		alertAt = System.nanoTime();
 	}
 
-	static void planted(String planter, String team) {
-		alert("The bomb has been planted", null, BOMB_RED); // the second line: see BombHud
-		newsName = planter;
+	static void planted(String planter, String team, boolean water) {
+		// the second line: see BombHud
+		alert(water ? "⚠ C4 SHORT CIRCUIT — PREMATURE DETONATION IMMINENT ⚠" : "The bomb has been planted", null, BOMB_RED);
+		newsName = planter.isEmpty() ? null : planter; // (Minecraft Retakes' retake bomb has no planter: no news line)
 		newsTeam = team;
+		newsWater = water;
 		newsAt = System.nanoTime();
 		plantedAt = System.nanoTime();
 	}
@@ -142,12 +147,13 @@ public final class BombNotices {
 		float in = (float) Math.min(1, t / 0.2);
 		float fade = (float) Math.min(1, (NEWS_SECONDS - t) / 0.5);
 		int a = Math.round(255 * fade) << 24;
-		String what = " planted the bomb";
+		String warn = newsWater ? "⚠ " : "";
+		String what = newsWater ? " planted the bomb underwater. Premature detonation imminent." : " planted the bomb";
 		float size = 16;
 		float pad = 10 * k;
 		float icon = 22 * k;
 		float strip = 4 * k;
-		float pw = strip + pad + icon + 8 * k + CsUi.textWidth(newsName + what, size, h) + pad;
+		float pw = strip + pad + icon + 8 * k + CsUi.textWidth(warn + newsName + what, size, h) + pad;
 		float ph = 34 * k;
 		float x = 18 * k - (1 - in) * (pw + 18 * k);
 		float y = HudSpace.bottom(HudSpace.Panel.MONEY, 18 * k) + 10 * k;
@@ -158,6 +164,8 @@ public final class BombNotices {
 		float tx = x + strip + pad + icon + 8 * k;
 		float ty = y + (ph - size * k * 0.8f) / 2;
 		int team = Teams.CT.equals(newsTeam) ? CT : Teams.T.equals(newsTeam) ? T : 0xFFFFFF;
+		CsUi.text(g, warn, tx, ty, size, h, a | BOMB_RED, -1);
+		tx += CsUi.textWidth(warn, size, h);
 		CsUi.text(g, newsName, tx, ty, size, h, a | team, -1);
 		CsUi.text(g, what, tx + CsUi.textWidth(newsName, size, h), ty, size, h, a | 0xFFFFFF, -1);
 	}

@@ -50,7 +50,8 @@ public final class Surfaces {
 		if (t == SoundType.COPPER_GRATE || t == SoundType.CHAIN) {
 			return GRATE;
 		}
-		if (t == SoundType.METAL || t == SoundType.ANVIL || t == SoundType.NETHERITE_BLOCK || t == SoundType.COPPER || t == SoundType.COPPER_BULB
+		// (iron blocks, doors and trapdoors have their own "iron" sounds since 1.21)
+		if (t == SoundType.METAL || t == SoundType.IRON || t == SoundType.COPPER_GOLEM_STATUE || t == SoundType.ANVIL || t == SoundType.NETHERITE_BLOCK || t == SoundType.COPPER || t == SoundType.COPPER_BULB
 				|| t == SoundType.LANTERN || t == SoundType.LODESTONE || t == SoundType.HEAVY_CORE || t == SoundType.VAULT) {
 			return METAL;
 		}

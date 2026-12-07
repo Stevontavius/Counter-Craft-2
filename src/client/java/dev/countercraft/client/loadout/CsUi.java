@@ -41,7 +41,10 @@ public final class CsUi {
 		text(g, s, x, y, sizePx, screenH, color, align, true);
 	}
 
-	/** As above; {@code shadow} false: no drop shadow (dark text on a light tag). */
+	/**
+	 * As above; {@code shadow} false: no drop shadow (dark text on a light tag). Warning triangles (⚠) never get one:
+	 * shadowed, they look smeared.
+	 */
 	public static void text(GuiGraphicsExtractor g, String s, float x, float y, float sizePx, int screenH, int color, int align, boolean shadow) {
 		Font font = Minecraft.getInstance().font;
 		float sc = sizePx * k(screenH) / 9f;
@@ -51,7 +54,16 @@ public final class CsUi {
 		pose.pushMatrix();
 		pose.translate(x0, y);
 		pose.scale(sc, sc);
-		g.text(font, s, 0, 0, color, shadow);
+		if (!shadow || s.indexOf('⚠') < 0) {
+			g.text(font, s, 0, 0, color, shadow);
+		} else {
+			// the text in runs: the triangles without the shadow
+			int at = 0;
+			for (String run : s.split("(?<=⚠)|(?=⚠)")) {
+				g.text(font, run, at, 0, color, !run.equals("⚠"));
+				at += font.width(run);
+			}
+		}
 		pose.popMatrix();
 	}
 
@@ -103,6 +115,10 @@ public final class CsUi {
 
 	/** Display name of a CS2 item ("weapon_ak47" -> "AK-47"). */
 	public static String name(String item) {
+		var mc = dev.countercraft.retakes.McItems.offer(item);
+		if (mc != null) {
+			return mc.name();
+		}
 		switch (item) {
 			case "item_kevlar":
 				return "Kevlar Vest";
@@ -240,6 +256,79 @@ public final class CsUi {
 	public static void panel(GuiGraphicsExtractor g, float x, float y, float w, float h) {
 		g.fillGradient((int) x, (int) y, (int) (x + w), (int) (y + h), 0xD0141619, 0xD0080909);
 		g.outline((int) x, (int) y, (int) w, (int) h, 0x1EFFFFFF);
+	}
+
+	/** The menus' backdrop over the world (team select, buy menu, loadout): dark, a little lighter at the top. */
+	public static void backdrop(GuiGraphicsExtractor g, int w, int h) {
+		g.fillGradient(0, 0, w, h, 0xF0131619, 0xF8060708);
+	}
+
+	/** The menus' header, 64 px: the title at the top left and a faint rule under it (its buttons: {@link #headerButtons}). */
+	public static void header(GuiGraphicsExtractor g, String title, int screenW, float k, int uiH) {
+		text(g, title, 40 * k, 20 * k, 32, uiH, 0xFFFFFFFF, -1);
+		int y = Math.round(64 * k);
+		g.fill(0, y - 1, screenW, y, 0x1AFFFFFF);
+	}
+
+	/** The header's buttons from the right (0: the rightmost), each as wide as its icon and label: x, y, w, h. */
+	public static float[][] headerButtons(String[] labels, Identifier[] icons, int screenW, float k, int uiH) {
+		float[][] out = new float[labels.length][];
+		float x = screenW - 32 * k;
+		for (int i = 0; i < labels.length; i++) {
+			float w = Math.max(120 * k, 32 * k + (icons[i] != null ? 32 * k : 0) + textWidth(labels[i], 18, uiH));
+			x -= w;
+			out[i] = new float[] {x, 12 * k, w, 40 * k};
+			x -= 10 * k;
+		}
+		return out;
+	}
+
+	/**
+	 * The menus' button (CS2's PopupButton): a translucent box that brightens with {@code hover} (0..1), an {@code accent}
+	 * line along the bottom that grows out from the middle, and the icon (optional) and label centred. {@code primary}:
+	 * filled with the accent, dark label (the confirming choice). Disabled: faded, no hover.
+	 */
+	public static void button(GuiGraphicsExtractor g, float[] b, Identifier icon, String label, float hover, int accent, boolean primary, boolean enabled,
+			float k, int uiH) {
+		int x0 = Math.round(b[0]), y0 = Math.round(b[1]), x1 = Math.round(b[0] + b[2]), y1 = Math.round(b[1] + b[3]);
+		int rgb = accent & 0xFFFFFF;
+		float hv = enabled ? hover : 0f;
+		g.fill(x0, y0, x1, y1, primary ? Math.round(0xC0 + 0x3F * hv) << 24 | rgb : Math.round((enabled ? 0x1E : 0x12) + 0x1C * hv) << 24 | 0xFFFFFF);
+		g.fill(x0, y0, x1, y0 + 1, 0x1AFFFFFF);
+		if (!primary && hv > 0f) {
+			int half = Math.round((x1 - x0) * hv / 2f);
+			int mid = (x0 + x1) / 2;
+			g.fill(mid - half, y1 - Math.max(1, Math.round(2 * k)), mid + half, y1, 0xFF000000 | rgb);
+		}
+		int color = primary ? 0xFF000000 : enabled ? 0xFFFFFFFF : 0x59FFFFFF;
+		float ic = icon != null ? 24 * k : 0f;
+		float content = (icon != null ? ic + 8 * k : 0f) + textWidth(label, 18, uiH);
+		float x = b[0] + (b[2] - content) / 2;
+		if (icon != null) {
+			image(g, icon, x, b[1] + (b[3] - ic) / 2, ic, ic, 56, 56, color);
+			x += ic + 8 * k;
+		}
+		text(g, label, x, b[1] + (b[3] - 14 * k) / 2, 18, uiH, color, -1, !primary);
+	}
+
+	/** An input box (a dropdown, the search): like {@link #button}'s box, with the accent line full while it's open or focused. */
+	public static void field(GuiGraphicsExtractor g, float[] b, float hover, boolean active, int accent, float k) {
+		int x0 = Math.round(b[0]), y0 = Math.round(b[1]), x1 = Math.round(b[0] + b[2]), y1 = Math.round(b[1] + b[3]);
+		g.fill(x0, y0, x1, y1, Math.round(0x1E + 0x1C * Math.max(hover, active ? 1f : 0f)) << 24 | 0xFFFFFF);
+		g.fill(x0, y0, x1, y0 + 1, 0x1AFFFFFF);
+		g.fill(x0, y1 - Math.max(1, Math.round(2 * k)), x1, y1, active ? 0xFF000000 | accent & 0xFFFFFF : 0x30FFFFFF);
+	}
+
+	/** A tooltip by the cursor: the text on a dark box, kept on screen. */
+	public static void tooltip(GuiGraphicsExtractor g, String s, int mouseX, int mouseY, float k, int uiH, int screenW) {
+		float pad = 8 * k;
+		float w = textWidth(s, 14, uiH) + 2 * pad;
+		float h = 14 * k + 2 * pad;
+		float x = Math.min(mouseX + 12, screenW - w - 4);
+		float y = mouseY - h - 4;
+		g.fill(Math.round(x), Math.round(y), Math.round(x + w), Math.round(y + h), 0xF0101214);
+		g.outline(Math.round(x), Math.round(y), Math.round(w), Math.round(h), 0x30FFFFFF);
+		text(g, s, x + pad, y + pad + 1, 14, uiH, 0xFFFFFFFF, -1);
 	}
 
 	public static boolean inside(double mx, double my, float x, float y, float w, float h) {

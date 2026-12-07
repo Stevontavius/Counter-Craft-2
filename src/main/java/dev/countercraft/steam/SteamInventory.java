@@ -64,8 +64,7 @@ public final class SteamInventory {
 	private static final String CONTEXT = "2";
 
 	/** What players are told about the items no one but them can see. */
-	public static final String TRADE_PROTECTED = "Items traded to you in the last 7 days stay hidden until their trade protection ends: Steam keeps "
-			+ "them private.";
+	public static final String TRADE_PROTECTED = "Traded in the last 7 days? Steam shows those to you only: add them in Skins Options.";
 
 	private static CompletableFuture<Owned> fetch(String steamId) {
 		return CompletableFuture.supplyAsync(() -> {

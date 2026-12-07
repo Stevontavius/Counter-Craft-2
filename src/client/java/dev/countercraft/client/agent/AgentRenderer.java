@@ -18,9 +18,13 @@ import net.minecraft.resources.Identifier;
  * gun model's root bone on the agent's wpn bone. For first-person legs the upper body is folded away.
  */
 public final class AgentRenderer {
-	/** First-person body: only the legs and hips show; everything from spine_2 up (chest, arms, head) and the gun are
-	 * hidden. Hidden = triangles mostly skinned to these bones (and everything under them) are dropped; nothing is
-	 * squashed, so the cut has no pinched seams. */
+	/**
+	 * First-person body: the legs and the lower torso (belly, belt, the bottom of the shirt or vest, so the legs don't
+	 * end at an empty waist); everything from spine_2 up (chest, arms, head) and the gun are hidden, whatever the agent's
+	 * meshes (a separate legs mesh too). Hidden = triangles mostly skinned to these bones (and everything under them) are
+	 * dropped; nothing is squashed, so the cut has no pinched seams. Its lean (AgentClient.legsWarp) keeps the cut out
+	 * of view however near the eye it is.
+	 */
 	private static final String[] LEGS_HIDE = {"spine_2", "wpnPivot"};
 	/** The world's up in the pose's output space (Agent Shaders' lighting), and "no shading maps" (the lit defaults). */
 	private static final float[] UP = {0f, 1f, 0f};
@@ -52,21 +56,7 @@ public final class AgentRenderer {
 			world = new float[n * 12];
 			skin = new float[n * 12];
 		}
-		if (hiddenAnim == null) {
-			hiddenAnim = new boolean[skel.bones()];
-			for (String h : LEGS_HIDE) {
-				int b = skel.index(h);
-				if (b >= 0) {
-					hiddenAnim[b] = true;
-				}
-			}
-			for (int i = 0; i < skel.bones(); i++) {
-				int p = skel.parents[i];
-				if (p >= 0 && hiddenAnim[p]) {
-					hiddenAnim[i] = true;
-				}
-			}
-		}
+		hiddenAnim(skel);
 		boolean[] hidden = legsOnly ? new boolean[n] : null;
 		float[] tmp = new float[12];
 		for (int k = 0; k < n; k++) {
@@ -88,20 +78,16 @@ public final class AgentRenderer {
 		}
 		ps.pushPose();
 		ps.rotate(Axis.YP.rotationDegrees(-anim.bodyYaw));
-		// first person: like CS2, only the agent's legs mesh (the pants) when it has one; otherwise the body cut at the waist
-		boolean legsMesh = false;
-		if (legsOnly) {
-			for (AgentModel.Part part : model.parts) {
-				legsMesh |= isLegs(part);
-			}
-		}
 		// on the GPU when it can: the mesh is already there, only this frame's bones go up; lit like the viewmodel with
 		// Agent Shaders on (the pose's output space is world-aligned, in the level and in the menus' perspective previews)
 		boolean shaded = dev.countercraft.client.options.CcOptions.agentShaders();
 		dev.countercraft.client.gpu.GpuAgents.Block block = dev.countercraft.client.gpu.GpuAgents.active()
 				? dev.countercraft.client.gpu.GpuAgents.block(ps.last().pose(), skin, n, light, overlay, legsOnly, null, shaded ? UP : null) : null;
+		// Minecraft's glow (X-Ray, Glowing): the same mesh on the GPU into the outline pass (null: on the CPU, below)
+		dev.countercraft.client.gpu.GpuAgents.Block glow = dev.countercraft.client.gpu.GpuAgents.outlineBlock(block,
+				dev.countercraft.client.shaders.CcShaders.shadowPass() ? 0 : outline);
 		for (AgentModel.Part part : model.parts) {
-			if (legsMesh && !isLegs(part) || glove != null && isGloves(part)) {
+			if (glove != null && isGloves(part)) {
 				continue; // (wearing equipped gloves: the agent's own gloves aren't drawn, the glove model is, below)
 			}
 			int[] idx = hidden == null ? part.indices() : legsIndices.computeIfAbsent(part, k -> visibleIndices(k, hidden));
@@ -113,7 +99,11 @@ public final class AgentRenderer {
 				Identifier[] m = shaded ? dev.countercraft.client.viewmodel.ViewmodelRenderer.mapsOf(part.texture()) : NO_MAPS;
 				dev.countercraft.client.gpu.GpuAgents.draw(part.pos(), part.nrm(), part.uv(), part.joints(), part.weights(), part.vertexCount(), idx,
 						tex, block, m[0], m[1]);
-				if (outline == 0) {
+				if (glow != null) {
+					dev.countercraft.client.gpu.GpuAgents.draw(part.pos(), part.nrm(), part.uv(), part.joints(), part.weights(), part.vertexCount(), idx,
+							tex, glow);
+				}
+				if (outline == 0 || glow != null || dev.countercraft.client.shaders.CcShaders.shadowPass()) {
 					continue;
 				}
 			}
@@ -124,7 +114,7 @@ public final class AgentRenderer {
 			// the cut-open first-person body shows its inside through the cut: draw both sides there
 			boolean cull = hidden == null;
 			if (block == null) {
-				collector.submitCustomGeometry(ps, RenderTypes.entityCutout(tex),
+				collector.submitCustomGeometry(ps, dev.countercraft.client.gpu.MeshTypes.cutout(tex),
 						(p, vc) -> FastMesh.emit(idx, part.uv(), pos, nrm, part.vertexCount(), null, p, vc, light, overlay, cull));
 			}
 			outline(ps, collector, tex, idx, part.uv(), pos, nrm, part.vertexCount(), null, cull);
@@ -183,9 +173,86 @@ public final class AgentRenderer {
 		return part.texture().getPath().contains("glove_");
 	}
 
-	/** The agent's legs mesh (CS2 agents have a separate legs material: ..._legs_...). */
-	private static boolean isLegs(AgentModel.Part part) {
-		return part.texture().getPath().contains("legs");
+	/** The animation bones the first-person body leaves out: LEGS_HIDE and everything under them. */
+	private void hiddenAnim(AgentSkeleton skel) {
+		if (hiddenAnim != null) {
+			return;
+		}
+		hiddenAnim = new boolean[skel.bones()];
+		for (String h : LEGS_HIDE) {
+			int b = skel.index(h);
+			if (b >= 0) {
+				hiddenAnim[b] = true;
+			}
+		}
+		for (int i = 0; i < skel.bones(); i++) {
+			int p = skel.parents[i];
+			if (p >= 0 && hiddenAnim[p]) {
+				hiddenAnim[i] = true;
+			}
+		}
+	}
+
+	/** Per model: the first-person body's top (see {@link #legsTop}). */
+	private static final java.util.Map<AgentModel, float[]> LEGS_TOPS = new java.util.IdentityHashMap<>();
+	/** How far down from the first-person body's top its width is taken (blocks): the waistband, or the cut. */
+	private static final float LEGS_TOP_BAND = 0.12f;
+
+	/** Directions round the body {@link #legsTop} measures its reach in. */
+	public static final int LEGS_DIRECTIONS = 16;
+
+	/**
+	 * The first-person body's top, at rest (where it's cut off: spine_2's cut, below the chest):
+	 * {blocks above the pelvis bone, then how far out from the pelvis it reaches there towards each of LEGS_DIRECTIONS
+	 * directions round it (model space, from +Z, forward, towards +X, left)}; null without a pelvis.
+	 */
+	public float[] legsTop(AgentData data, AgentModel model) {
+		if (LEGS_TOPS.containsKey(model)) {
+			return LEGS_TOPS.get(model);
+		}
+		int n = model.names.length;
+		int pelvis = java.util.Arrays.asList(model.names).indexOf("pelvis");
+		float[] top = null;
+		if (pelvis >= 0) {
+			hiddenAnim(data.skeleton());
+			boolean[] hidden = new boolean[n];
+			for (int k = 0; k < n; k++) {
+				int a = model.anim[k];
+				int p = model.parents[k];
+				hidden[k] = a >= 0 ? hiddenAnim[a] : p >= 0 && hidden[p];
+			}
+			float px = model.rest[pelvis * 12 + 3], py = model.rest[pelvis * 12 + 7], pz = model.rest[pelvis * 12 + 11];
+			float maxY = -Float.MAX_VALUE;
+			java.util.List<int[]> shown = new java.util.ArrayList<>();
+			java.util.List<AgentModel.Part> shownParts = new java.util.ArrayList<>();
+			for (AgentModel.Part part : model.parts) {
+				int[] idx = legsIndices.computeIfAbsent(part, k -> visibleIndices(k, hidden));
+				shown.add(idx);
+				shownParts.add(part);
+				for (int i : idx) {
+					maxY = Math.max(maxY, part.pos()[i * 3 + 1]);
+				}
+			}
+			float[] reach = new float[LEGS_DIRECTIONS];
+			for (int s = 0; s < shown.size(); s++) {
+				float[] pos = shownParts.get(s).pos();
+				for (int i : shown.get(s)) {
+					if (pos[i * 3 + 1] > maxY - LEGS_TOP_BAND) {
+						for (int d = 0; d < LEGS_DIRECTIONS; d++) {
+							double a = 2 * Math.PI * d / LEGS_DIRECTIONS;
+							reach[d] = Math.max(reach[d], (float) ((pos[i * 3] - px) * Math.sin(a) + (pos[i * 3 + 2] - pz) * Math.cos(a)));
+						}
+					}
+				}
+			}
+			if (maxY > -Float.MAX_VALUE) {
+				top = new float[1 + LEGS_DIRECTIONS];
+				top[0] = maxY - py;
+				System.arraycopy(reach, 0, top, 1, LEGS_DIRECTIONS);
+			}
+		}
+		LEGS_TOPS.put(model, top);
+		return top;
 	}
 
 	/** The part's triangles whose vertices are all mostly skinned to visible bones. */
@@ -333,6 +400,69 @@ public final class AgentRenderer {
 		item.submit(ps, collector, light, overlay, outline);
 		ps.popPose();
 	}
+
+	/**
+	 * Vanilla's arm frame for a held item, turned with the upper body's aim ({@code yaw}, radians left of the feet) and
+	 * raised {@code liftDeg} forward from hanging down: Y along the arm, Z backward, X = Y x Z, its origin {@code o}.
+	 */
+	private static org.joml.Matrix4f armFrame(double yaw, float liftDeg, float ox, float oy, float oz) {
+		float fx = (float) Math.sin(yaw), fy = 0f, fz = (float) Math.cos(yaw);
+		float lift = (float) Math.toRadians(liftDeg);
+		float c = (float) Math.cos(lift), sn = (float) Math.sin(lift);
+		float ax = fx * sn, ay = -c, az = fz * sn;
+		float d = fx * ax + fy * ay + fz * az;
+		float zx = -(fx - d * ax), zy = -(fy - d * ay), zz = -(fz - d * az);
+		float zl = (float) Math.sqrt(zx * zx + zy * zy + zz * zz);
+		zx /= zl;
+		zy /= zl;
+		zz /= zl;
+		float xx = ay * zz - az * zy, xy = az * zx - ax * zz, xz = ax * zy - ay * zx;
+		return new org.joml.Matrix4f(xx, xy, xz, 0f, ax, ay, az, 0f, zx, zy, zz, 0f, ox, oy, oz, 1f);
+	}
+
+	/**
+	 * A Minecraft item in the off hand, in the agent's left hand, which {@link AgentAim#shieldArm} poses (CS2's own poses
+	 * keep that hand at work in front of the chest, where a map or a totem covered the face): at the side, the item held
+	 * as Minecraft's resting arm holds it; a shield ({@code shieldBlock} 0..1, or -1 for anything else) also turned in
+	 * front as its blocking arm does (raised, turned in).
+	 */
+	public void submitOffhand(AgentData data, AgentAnimator anim, net.minecraft.client.renderer.item.ItemStackRenderState item,
+			float shieldBlock, PoseStack ps, SubmitNodeCollector collector, int light, int overlay, int outline) {
+		AgentSkeleton skel = data.skeleton();
+		int hand = skel.index("hand_L");
+		if (hand < 0) {
+			return;
+		}
+		float[] m = anim.model;
+		float hx = m[hand * 12 + 3], hy = m[hand * 12 + 7], hz = m[hand * 12 + 11];
+		// (anything but a blocking shield: the arm at rest, b 0)
+		float b = Math.max(0f, shieldBlock);
+		double yaw = Math.toRadians(anim.aimYaw() - SHIELD_TURN * b);
+		org.joml.Matrix4f frame = armFrame(yaw, SHIELD_REST + (SHIELD_UP - SHIELD_REST) * b, 0f, 0f, 0f);
+		// (a little further down the arm: the grip in the agent's fist, which is below its wrist bone)
+		float along = ARM_LENGTH - SHIELD_DROP * (1f - b);
+		frame.setTranslation(hx - frame.m10() * along, hy - frame.m11() * along, hz - frame.m12() * along);
+		frame = new org.joml.Matrix4f().translation(hx, hy, hz).scale(HELD_SCALE).translate(-hx, -hy, -hz).mul(frame);
+		ps.pushPose();
+		ps.rotate(Axis.YP.rotationDegrees(-anim.bodyYaw));
+		ps.mulPose(frame);
+		// vanilla ItemInHandLayer for the left arm
+		ps.rotate(Axis.XP.rotationDegrees(-90f));
+		ps.rotate(Axis.YP.rotationDegrees(180f));
+		ps.translate(-1f / 16f, 0.125f, -0.625f);
+		item.submit(ps, collector, light, overlay, outline);
+		ps.popPose();
+	}
+
+	/**
+	 * A shield's arm frame (Minecraft's, degrees): raised this far from hanging at rest and blocking (Minecraft's
+	 * blocking arm: 54), and turned in this far blocking (Minecraft's: 30).
+	 */
+	private static final float SHIELD_REST = 10f;
+	private static final float SHIELD_UP = 54f;
+	private static final float SHIELD_TURN = 30f;
+	/** How much lower a resting shield is held than Minecraft's arm would hold it (blocks, by eye). */
+	private static final float SHIELD_DROP = 0.1f;
 
 	/** Where a spear is gripped in its sprite: on the shaft, a third of the way from the butt (the head runs to the top right). */
 	private static final org.joml.Vector3f SPEAR_GRIP = new org.joml.Vector3f(5.5f / 16f, 5.5f / 16f, 0.5f);
@@ -576,6 +706,14 @@ public final class AgentRenderer {
 		return bones;
 	}
 
+	/**
+	 * Only the agent's weapon, as {@link #submit} draws it in its hands, {@code ps} already in the agent's model space
+	 * (turned to its body yaw): for a figure standing in for the agent (AgentPip's Minecraft skin).
+	 */
+	void submitWeapon(AgentData data, AgentAnimator anim, String gunId, PoseStack ps, SubmitNodeCollector collector, int light, int overlay) {
+		submitGun(data, anim, gunId, ps, collector, light, overlay);
+	}
+
 	private void submitGun(AgentData data, AgentAnimator anim, String gunId, PoseStack ps, SubmitNodeCollector collector, int light, int overlay) {
 		Optional<ViewmodelAsset> va = GunClient.viewmodelIfReady(gunId); // null: loading in the background
 		AgentData.GunSkeleton gun = data.gun(gunId);
@@ -608,14 +746,22 @@ public final class AgentRenderer {
 					? dev.countercraft.client.gpu.GpuAgents.block(ps.last().pose(), place, 1, light, overlay, false, null, shaded ? UP : null)
 					: dev.countercraft.client.gpu.GpuAgents.block(ps.last().pose(), twoHanded, asset.boneCount, light, overlay, false, null, shaded ? UP : null);
 			if (block != null) {
+				dev.countercraft.client.gpu.GpuAgents.Block glow = dev.countercraft.client.gpu.GpuAgents.outlineBlock(block,
+						dev.countercraft.client.shaders.CcShaders.shadowPass() ? 0 : outline);
 				for (ViewmodelAsset.Part part : dev.countercraft.client.skins.Skins.gunParts(asset, gunId, finish)) {
 					if (part.vertexCount() > 0 && Byte.toUnsignedInt(part.joints()[0]) >= offset) {
 						Identifier[] m = shaded ? dev.countercraft.client.viewmodel.ViewmodelRenderer.maps(asset, part) : NO_MAPS;
 						dev.countercraft.client.gpu.GpuAgents.draw(part.pos(), part.nrm(), part.uv(), twoHanded == null ? null : part.joints(),
 								twoHanded == null ? null : part.weights(), part.vertexCount(), part.indices(), part.texture(), block, m[0], m[1]);
+						if (glow != null) {
+							dev.countercraft.client.gpu.GpuAgents.draw(part.pos(), part.nrm(), part.uv(), twoHanded == null ? null : part.joints(),
+									twoHanded == null ? null : part.weights(), part.vertexCount(), part.indices(), part.texture(), glow);
+						}
 					}
 				}
-				outlineGun(asset, gunId, offset, place, ps, collector);
+				if (glow == null && !dev.countercraft.client.shaders.CcShaders.shadowPass()) {
+					outlineGun(asset, gunId, offset, place, ps, collector);
+				}
 				return;
 			}
 		}
@@ -629,7 +775,7 @@ public final class AgentRenderer {
 			}
 			Identifier tex = part.texture();
 			MeshLod.Lod lod = MeshLod.of(part.indices(), part.pos(), part.nrm(), part.uv(), part.vertexCount(), level);
-			collector.submitCustomGeometry(ps, RenderTypes.entityCutout(tex),
+			collector.submitCustomGeometry(ps, dev.countercraft.client.gpu.MeshTypes.cutout(tex),
 					(p, vc) -> FastMesh.emit(lod.indices(), lod.used(), part.uv(), part.pos(), part.nrm(), part.vertexCount(), place, p, vc, light, overlay, true));
 		}
 		outlineGun(asset, gunId, offset, place, ps, collector);

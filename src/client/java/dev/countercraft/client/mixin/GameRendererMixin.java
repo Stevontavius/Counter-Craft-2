@@ -62,7 +62,8 @@ abstract class GameRendererMixin {
 	private void countercraft$viewPunch(final CameraRenderState camera, final PoseStack poseStack, final CallbackInfo ci) {
 		float[] punch = GunClient.viewPunch(camera.cameraEntityPartialTicks);
 		if (punch != null) {
-			float sign = countercraft$hand ? -1f : 1f;
+			// the hand: vanilla's hand pass, or a shader pack's (Iris calls bobHurt for its own hand projection)
+			float sign = countercraft$hand || dev.countercraft.client.shaders.CcShaders.handPass() ? -1f : 1f;
 			poseStack.rotateDegrees(Axis.XP, -punch[0] * sign);
 			poseStack.rotateDegrees(Axis.YP, punch[1] * sign);
 		}
@@ -90,6 +91,9 @@ abstract class GameRendererMixin {
 			+ "Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;"
 			+ "Lnet/minecraft/client/renderer/state/OptionsRenderState;Z)V"))
 	private void countercraft$taaResolve(final CallbackInfo ci) {
+		// (the smoke first: the anti-aliasing smooths its ray march's grain too)
+		dev.countercraft.client.gpu.SmokePass.afterLevel(gameRenderState.levelRenderState.cameraRenderState,
+				dev.countercraft.client.gpu.ShockwavePass.projectionNow());
 		dev.countercraft.client.gpu.AntiAliasingPass.afterLevel(gameRenderState.levelRenderState.cameraRenderState);
 		dev.countercraft.client.gpu.ShockwavePass.afterLevel(gameRenderState.levelRenderState.cameraRenderState);
 	}
@@ -100,9 +104,18 @@ abstract class GameRendererMixin {
 		return width * dev.countercraft.client.options.CcOptions.aspectFactor();
 	}
 
+	/** Each frame, before anything draws: the streamed textures that are ready go up, a few at a time. */
+	@Inject(method = "render", at = @At("HEAD"))
+	private void countercraft$streamTextures(final CallbackInfo ci) {
+		dev.countercraft.client.gpu.TextureStream.uploadSome();
+		dev.countercraft.client.crosshair.CrosshairRenderer.frameStart();
+	}
+
 	@Inject(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GameRenderer;applyPostEffects()V", shift = At.Shift.AFTER))
 	private void countercraft$fxaa(final CallbackInfo ci) {
 		dev.countercraft.client.gpu.AntiAliasingPass.afterPost();
 		dev.countercraft.client.gpu.ShockwavePass.afterPost();
+		// (last: the crosshair blends over the finished frame, as the GUI will draw on it)
+		dev.countercraft.client.crosshair.CrosshairRenderer.copyBackground();
 	}
 }

@@ -185,9 +185,14 @@ public final class GunClient {
 			// drained; the edge below decides
 		}
 		boolean inspectDown = GunKeys.INSPECT.isDown() && mc.gui.screen() == null;
-		if (inspectDown && !inspectWasDown && animator != null && !drawing() && !animator.current().startsWith("reload") && zoomLevel() == 0) {
-			animator.play("inspect", 1f);
+		boolean inspecting = animator != null && animator.current().startsWith("inspect");
+		// (a press mid-inspect doesn't start it over: only R ends it)
+		if (inspectDown && !inspectWasDown && animator != null && !inspecting && !drawing() && !animator.current().startsWith("reload")
+				&& zoomLevel() == 0) {
+			animator.play(pickInspect(animator), 1f);
 			dev.countercraft.client.agent.AgentClient.localInspect();
+		} else if (inspecting) {
+			holdInspect(animator, inspectDown);
 		}
 		inspectWasDown = inspectDown;
 		boolean reloadPressed = false;
@@ -196,7 +201,7 @@ public final class GunClient {
 		}
 		if (reloadPressed) {
 			// CS2: R also ends an inspect (it eases back to idle; a reload, if one starts, takes over)
-			if (animator != null && animator.current().equals("inspect")) {
+			if (animator != null && animator.current().startsWith("inspect")) {
 				animator.play(animator.idleRole(), 1f);
 			}
 			if (held(mc.player) != null && !drawing()) {
@@ -204,6 +209,46 @@ public final class GunClient {
 			}
 		}
 	}
+
+	/**
+	 * The weapon's inspect, now and then (RARE_INSPECT) one of CS2's rare ones (lookat02 / lookat03, which some weapons
+	 * have: the AK, the Deagle, several knives...).
+	 */
+	private static String pickInspect(ViewmodelAnimator a) {
+		java.util.List<String> rare = java.util.stream.Stream.of("inspect2", "inspect3").filter(a::has).toList();
+		if (!rare.isEmpty() && INSPECT_RANDOM.nextFloat() < RARE_INSPECT) {
+			return rare.get(INSPECT_RANDOM.nextInt(rare.size()));
+		}
+		return "inspect";
+	}
+
+	/**
+	 * Inspect held (the rare ones too): a middle part of it over and over, between two of its moments that match (see
+	 * {@link ViewmodelAnimator#holdBestLoop}); let go, it plays out. Held past that part, it just plays out.
+	 */
+	private static void holdInspect(ViewmodelAnimator a, boolean down) {
+		if (down) {
+			if (!a.holding()) {
+				a.holdBestLoop(HOLD_FROM, HOLD_TO, Math.max(HOLD_MIN, a.duration() * HOLD_SHARE));
+			}
+		} else if (a.holding()) {
+			a.releaseHold();
+		}
+	}
+
+	/** How often a rare inspect plays instead (APPROXIMATION: CS2's chance is in its game code, not its files). */
+	private static final float RARE_INSPECT = 0.15f;
+	/**
+	 * Held: the part of the inspect its loop is found in (fractions; past the weapon coming up, before it goes back
+	 * down) and the loop's least length (s). APPROXIMATION, by eye: CS2's lookat0N_transfix clips aren't held loops
+	 * (past their first second they are the inspect), so how CS2 holds is its animation graph's, not in its files.
+	 */
+	private static final float HOLD_FROM = 0.25f;
+	private static final float HOLD_TO = 0.8f;
+	private static final float HOLD_MIN = 1.5f;
+	/** ...and at least this share of the inspect (a short loop found the weapon at rest: it looked frozen). */
+	private static final float HOLD_SHARE = 0.35f;
+	private static final java.util.Random INSPECT_RANDOM = new java.util.Random();
 
 	public static void endTick(Minecraft mc) {
 		tick++;
@@ -220,11 +265,11 @@ public final class GunClient {
 		wasFire = fire;
 		wasAlt = alt;
 		if (throwSendAt >= 0 && tick >= throwSendAt) {
+			// it leaves the hand 0.1 s after the release, whatever the player switched to meanwhile (it was let go)
 			throwSendAt = -1;
-			if (weapon instanceof GrenadeItem) {
-				sendThrow(player);
-			}
-			released = true;
+			sendThrow(player);
+			// ...but only the grenade's own viewmodel lets go of it (a gun switched to would lose its own "weapon" bones)
+			released = heldSlot == throwSlot;
 		}
 		if (weapon == null) {
 			planting = false;
@@ -300,7 +345,7 @@ public final class GunClient {
 			GunSpec.ShellReload sr = spec.shellReload();
 			int shells = Math.max(1, Math.min(spec.magSize() - ammo, stack.getOrDefault(ModComponents.RESERVE, 0)));
 			if (spec.singleShellReload() && sr != null) {
-				animator.playLooped("reload", sr.intro(), sr.intro() + sr.loop(), shells);
+				animator.playLooped("reload", sr.intro(), sr.intro() + sr.loop(), shells, sr.duration() - sr.outro());
 				nextShot = Math.max(nextShot, tick + spec.reloadTime() * 20.0); // same disallow window as the server
 			} else {
 				String role = ammo == 0 && animator.has("reload_empty") ? "reload_empty" : "reload";
@@ -383,7 +428,7 @@ public final class GunClient {
 		boolean back = false;
 		int backId = -1;
 		int targetId = -1;
-		if (mc.hitResult instanceof EntityHitResult eh && Ballistics.hittable(eh.getEntity(), mc.player)) {
+		if (mc.hitResult instanceof EntityHitResult eh && (Ballistics.hittable(eh.getEntity(), mc.player) || Ballistics.pellet(eh.getEntity()))) {
 			boolean player = Ballistics.owner(eh.getEntity()) instanceof net.minecraft.world.entity.player.Player;
 			// the server's reach: CS2's against players, longer against mobs
 			double reach = player ? (stab ? KnifeItem.STAB_RANGE : KnifeItem.SLASH_RANGE) : (stab ? KnifeItem.STAB_RANGE_MOB : KnifeItem.SLASH_RANGE_MOB);
@@ -471,6 +516,7 @@ public final class GunClient {
 		primed = false;
 		float strength = primedStrength;
 		throwStrength = strength;
+		throwSlot = heldSlot;
 		throwSendAt = tick + 2; // CS2's grenade leaves the hand 0.1 s after the release
 		dev.countercraft.client.agent.AgentClient.local("action_attack", "attack_grenade_throw", grenade.def().throwSeconds(strength));
 		if (animator != null) {
@@ -491,8 +537,9 @@ public final class GunClient {
 	 * C4: holding attack plants it (CS2's plant clip; the server times it and roots the planter); letting go or leaving
 	 * the ground stops. Not before the draw is over.
 	 */
+
 	private static void c4Tick(LocalPlayer player, boolean fire) {
-		if (fire && !planting && !drawing() && player.onGround()) {
+		if (fire && !planting && !drawing() && tick >= plantAgainAt && dev.countercraft.gun.C4Item.mayPlantHere(player)) {
 			planting = true;
 			plantStart = tick;
 			ClientPlayNetworking.send(new dev.countercraft.net.C4ActionPayload(dev.countercraft.net.C4ActionPayload.PLANT_START, 0));
@@ -500,18 +547,36 @@ public final class GunClient {
 			if (animator != null) {
 				animator.play("plant", 1f);
 			}
-		} else if (planting && (!fire || !player.onGround())) {
-			stopPlanting();
+		} else if (planting && !fire) {
+			stopPlanting(); // (knocked about, it goes on: only letting go stops it)
 		}
 	}
 
+	/** A plant cancelled before the bomb was down: no new one until then (C4Item.CANCEL_COOLDOWN_TICKS). */
+	private static double plantAgainAt;
+
 	private static void stopPlanting() {
+		if (tick - plantStart < dev.countercraft.gun.C4Item.PLANT_TICKS) {
+			plantAgainAt = tick + dev.countercraft.gun.C4Item.CANCEL_COOLDOWN_TICKS;
+		}
 		planting = false;
 		ClientPlayNetworking.send(new dev.countercraft.net.C4ActionPayload(dev.countercraft.net.C4ActionPayload.PLANT_STOP, 0));
 		dev.countercraft.client.agent.AgentClient.local("action_reset", "", 0f);
 		if (animator != null && animator.current().equals("plant")) {
 			animator.play(animator.idleRole(), 1f);
 		}
+	}
+
+	/**
+	 * The C4's screen as it shows now: the row of its LCD's digit sheet (CS:GO's c4_digits, still in CS2): 0 blank, 1 the
+	 * stars once planting starts, then the code as it's typed, a digit per key the plant clip presses (2: ------7 ...
+	 * 8: 7355608).
+	 */
+	public static int c4ScreenRow() {
+		if (!planting || animator == null || !animator.current().equals("plant")) {
+			return 0;
+		}
+		return 1 + Math.min(7, animator.eventsPassed("keypress"));
 	}
 
 	/** How far the planting has got, 0..1; -1 when not planting. */
@@ -537,8 +602,11 @@ public final class GunClient {
 	/** Throw now, with the view and the player's own velocity (units/s) at this moment. */
 	private static void sendThrow(LocalPlayer player) {
 		Vec3 v = throwVelocity(player);
-		ClientPlayNetworking.send(new ThrowPayload(throwStrength, player.getYRot(), player.getXRot(), (float) v.x, (float) v.y, (float) v.z));
+		ClientPlayNetworking.send(new ThrowPayload(throwStrength, player.getYRot(), player.getXRot(), (float) v.x, (float) v.y, (float) v.z, throwSlot));
 	}
+
+	/** The slot the grenade being thrown was let go from. */
+	private static int throwSlot = -1;
 
 	/** Predict one trigger pull locally; the server makes the same decision and does the damage. */
 	private static boolean predict(Minecraft mc, GunSpec spec, ItemStack stack, boolean altFire, boolean held) {
@@ -976,6 +1044,14 @@ public final class GunClient {
 								ax.get(0).getAsFloat(), ax.get(1).getAsFloat(), ax.get(2).getAsFloat(), j.get("radius").getAsFloat()};
 					} catch (Exception e) {
 						CounterCraft.LOG.warn("[countercraft] bad lens file for {}: {}", g, e.toString());
+					}
+				});
+				// CS2's rare and held inspects (the pack's extras), when it has them
+				mc.getResourceManager().getResource(CounterCraft.id("viewmodels/" + g + ".cvx")).ifPresent(r -> {
+					try (InputStream x = r.open()) {
+						ViewmodelAsset.readExtra(x, a);
+					} catch (Exception e) {
+						CounterCraft.LOG.warn("[countercraft] bad extra clips for {}: {}", g, e.toString());
 					}
 				});
 				CounterCraft.LOG.info("[countercraft] viewmodel {}: {} parts, {} bones, clips {}", g, a.parts.length, a.boneCount, a.clips.keySet());

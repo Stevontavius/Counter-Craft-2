@@ -22,12 +22,12 @@ final class AgentAim {
 	private AgentAim() {
 	}
 
-	static void apply(AgentSkeleton skel, float[] m, float pitchUp, float yawLeft) {
-		apply(skel, m, pitchUp, yawLeft, 0f);
-	}
-
-	/** {@code punch}: metres the right hand's target is pushed along the aim first (a jab). */
-	static void apply(AgentSkeleton skel, float[] m, float pitchUp, float yawLeft, float punch) {
+	/**
+	 * {@code punch}: metres the right hand's target is pushed along the aim first (a jab). {@code leftHand}: the left
+	 * hand goes onto the weapon too (not with a knife: CS2's knife leaves it free, and pulled onto the knife's unused
+	 * left-hand target it reached out at odd angles while running).
+	 */
+	static void apply(AgentSkeleton skel, float[] m, float pitchUp, float yawLeft, float punch, boolean leftHand) {
 		pitchUp = Math.max(-DOWN_LIMIT, Math.min(89f, pitchUp));
 		float[] delta = new float[12];
 		float[] tmp = new float[12];
@@ -71,7 +71,9 @@ final class AgentAim {
 			m[target * 12 + 7] += punch * (float) Math.sin(p) + punch * 0.25f;
 			m[target * 12 + 11] += punch * (float) Math.cos(y) * cp;
 		}
-		ik(skel, m, "L", tmp);
+		if (leftHand) {
+			ik(skel, m, "L", tmp);
+		}
 		ik(skel, m, "R", tmp);
 	}
 
@@ -160,6 +162,94 @@ final class AgentAim {
 		Mat.invertRigid(m, hand * 12, inv, 0);
 		Mat.mul(m, target * 12, inv, 0, d, 0);
 		subtree(skel, m, hand, d, tmp);
+	}
+
+	/**
+	 * A left-hand shield's arm (CS2 has no shield pose; Minecraft's, set by eye): at rest it hangs at the side, the
+	 * elbow a little bent and back; blocking ({@code block} 1) it bends up so the hand is ahead of the chest, the
+	 * elbow down and out. {@code yawLeft}: the aim's yaw, which the torso already turned to.
+	 */
+	static void shieldArm(AgentSkeleton skel, float[] m, float yawLeft, float block) {
+		int upper = skel.index("arm_upper_L");
+		int lower = skel.index("arm_lower_L");
+		int hand = skel.index("hand_L");
+		if (upper < 0 || lower < 0 || hand < 0) {
+			return;
+		}
+		double y = Math.toRadians(yawLeft);
+		float fx = (float) Math.sin(y), fz = (float) Math.cos(y); // forward
+		float lx = fz, lz = -fx; // left (out, for the left arm)
+		float[] s = pos(m, upper);
+		float reach = dist(s, pos(m, lower)) + dist(pos(m, lower), pos(m, hand));
+		// the hand, as fractions of the arm's reach: forward, down, out; and where the elbow points: forward, down, out
+		float fw = lerp(0.25f, 0.6f, block), dn = lerp(0.85f, 0.3f, block), out = lerp(0.05f, -0.2f, block);
+		float[] t = {s[0] + reach * (fx * fw + lx * out), s[1] - reach * dn, s[2] + reach * (fz * fw + lz * out)};
+		float pf = lerp(-1f, -0.3f, block), pd = lerp(0.2f, 1f, block), po = lerp(0.3f, 0.7f, block);
+		reach(skel, m, upper, lower, hand, t, new float[] {fx * pf + lx * po, -pd, fz * pf + lz * po});
+	}
+
+	/**
+	 * Sitting (riding a boat, a minecart, a horse...; CS2 has no seated animation, so this is the mod's own): each leg bent
+	 * by two-bone IK, the thigh forward along the body and a little out, the shin hanging down, knee forward
+	 * ({@code amount} 0..1 eases from the animated legs to it). As Minecraft's own riding legs, which point forward.
+	 */
+	static void sitLegs(AgentSkeleton skel, float[] m, float amount) {
+		int pelvis = skel.index("pelvis");
+		for (String side : new String[] {"L", "R"}) {
+			int upper = skel.index("leg_upper_" + side);
+			int lower = skel.index("leg_lower_" + side);
+			int ankle = skel.index("ankle_" + side);
+			if (upper < 0 || lower < 0 || ankle < 0 || pelvis < 0) {
+				return;
+			}
+			float[] s = pos(m, upper);
+			float a = dist(s, pos(m, lower)), b = dist(pos(m, lower), pos(m, ankle));
+			float out = Math.signum(s[0] - pos(m, pelvis)[0]) * 0.07f;
+			// (the agent faces model +Z)
+			float[] sit = {s[0] + out, s[1] - b * 0.97f, s[2] + a * 0.97f};
+			float[] now = pos(m, ankle);
+			float[] t = {lerp(now[0], sit[0], amount), lerp(now[1], sit[1], amount), lerp(now[2], sit[2], amount)};
+			reach(skel, m, upper, lower, ankle, t, new float[] {0f, 0.5f, 1f});
+		}
+	}
+
+	/** Two-bone IK of an arm to the point {@code t} (model space), its elbow out towards {@code pole}. */
+	private static void reach(AgentSkeleton skel, float[] m, int upper, int lower, int hand, float[] t, float[] pole) {
+		float[] tmp = new float[12], d = new float[12];
+		float[] s = pos(m, upper), e = pos(m, lower), h = pos(m, hand);
+		float a = dist(s, e), b = dist(e, h);
+		float[] dir = sub(t, s);
+		float c = Math.max(1e-3f, Math.min(len(dir), a + b - 1e-4f));
+		normalize(dir);
+		// the elbow: on the circle the two lengths allow, on the pole's side
+		float x = (a * a - b * b + c * c) / (2 * c);
+		float r = (float) Math.sqrt(Math.max(0f, a * a - x * x));
+		float k = pole[0] * dir[0] + pole[1] * dir[1] + pole[2] * dir[2];
+		float[] side = {pole[0] - k * dir[0], pole[1] - k * dir[1], pole[2] - k * dir[2]};
+		if (len(side) < 1e-6f) {
+			return;
+		}
+		normalize(side);
+		float[] elbow = {s[0] + dir[0] * x + side[0] * r, s[1] + dir[1] * x + side[1] * r, s[2] + dir[2] * x + side[2] * r};
+		swing(skel, m, upper, s, sub(e, s), sub(elbow, s), d, tmp);
+		e = pos(m, lower);
+		h = pos(m, hand);
+		float[] end = {s[0] + dir[0] * c, s[1] + dir[1] * c, s[2] + dir[2] * c};
+		swing(skel, m, lower, e, sub(h, e), sub(end, e), d, tmp);
+	}
+
+	/** Turn bone b's subtree about {@code at} by the shortest rotation taking direction {@code from} to {@code to}. */
+	private static void swing(AgentSkeleton skel, float[] m, int b, float[] at, float[] from, float[] to, float[] d, float[] tmp) {
+		float[] ax = cross(from, to);
+		if (len(ax) > 1e-6f) {
+			normalize(ax);
+			axisAngle(ax, angle(from, to), at, d);
+			subtree(skel, m, b, d, tmp);
+		}
+	}
+
+	private static float lerp(float a, float b, float t) {
+		return a + (b - a) * t;
 	}
 
 	private static void axisAngle(float[] n, float ang, float[] p, float[] out) {

@@ -17,7 +17,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * The C4 test's blast debug view (on with {@code /beta test_c4 1}, not in the settings): each planted C4's shockwave
+ * The C4 debug view (its key, unbound by default: {@link GunKeys#BLAST_DEBUG}; the server then sends each bomb's
+ * map, BlastDebugPayload): each planted C4's shockwave
  * map, every other floor block it reaches tinted by the damage it would take there (red lethal, through orange,
  * yellow and lime, to cyan at the edge; nothing where walls keep it out), two rings for the instant-kill and outer
  * reach, and a panel ({@link DebugPanels}): the damage curve, each bomb's fuse and map, and your own distances and
@@ -27,22 +28,51 @@ public final class BlastDebug {
 	/** Lethal red, then orange, yellow, lime, cyan as the damage drops. */
 	private static final int[] COLORS = {0xFFFF2020, 0xFFFF8A20, 0xFFFFE020, 0xFF90FF40, 0xFF40E0FF};
 	private static final int SEGMENTS = 96;
-	/** Map tiles drawn at most this far from the camera (blocks). */
-	private static final double MAP_RANGE = 72;
 
-	/** A bomb's map: its origin block, and 4 bytes a floor block (offset x, y, z, damage x 4; 255 lethal). */
+	/** A bomb's map: its origin block, and 7 bytes a floor cell (offset x short, y byte, z short; damage x 4, 255 lethal; size). */
 	private record Map3(int x, int y, int z, byte[] data) {
 	}
 
 	private static final Map<Integer, Map3> MAPS = new HashMap<>();
+	private static boolean on;
+	/** Dev (-Dcountercraft.grenadeTest=true): on from the start. */
+	private static final boolean TEST = Boolean.getBoolean("countercraft.grenadeTest");
 
 	private BlastDebug() {
 	}
 
-	/** On while the world's C4 test is (it can't be turned off on its own). */
 	public static boolean on() {
-		Minecraft mc = Minecraft.getInstance();
-		return mc.level != null && dev.countercraft.team.CsInventory.c4Test(mc.level);
+		return on && Minecraft.getInstance().level != null;
+	}
+
+	/** Each client tick: its key toggles it (and tells the server, which sends the maps only to those with it on). */
+	public static void tick(Minecraft mc) {
+		boolean was = on;
+		while (GunKeys.BLAST_DEBUG.consumeClick()) {
+			on = !on;
+			if (mc.player != null) {
+				mc.player.sendOverlayMessage(Component.literal("C4 debug: " + (on ? "ON" : "OFF")));
+			}
+		}
+		on |= TEST;
+		if (on != was) {
+			send(on);
+		}
+	}
+
+	/** Joined a world or server: it hears again whether the view is on. */
+	public static void joined() {
+		MAPS.clear();
+		if (on) {
+			send(true);
+		}
+	}
+
+	private static void send(boolean state) {
+		if (Minecraft.getInstance().getConnection() != null
+				&& net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.canSend(dev.countercraft.net.BlastDebugPayload.TYPE)) {
+			net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.send(new dev.countercraft.net.BlastDebugPayload(state));
+		}
 	}
 
 	public static void onMap(BlastMapPayload p) {
@@ -80,25 +110,22 @@ public final class BlastDebug {
 		ctx.submitNodeCollector().submitCustomGeometry(ps, RenderTypes.debugQuads(), (pose, vc) -> {
 			for (Map3 m : MAPS.values()) {
 				byte[] d = m.data();
-				for (int i = 0; i + 3 < d.length; i += 4) {
-					double x = m.x() + d[i] + 0.5 - cam.x;
-					double y = m.y() + d[i + 1] + 0.03 - cam.y;
-					double z = m.z() + d[i + 2] + 0.5 - cam.z;
-					if (x * x + y * y + z * z > MAP_RANGE * MAP_RANGE) {
-						continue;
-					}
-					int q = d[i + 3] & 255;
+				for (int i = 0; i + 6 < d.length; i += 7) {
+					double x = m.x() + (short) ((d[i] << 8) | (d[i + 1] & 255)) + 0.5 - cam.x;
+					double y = m.y() + d[i + 2] + 0.03 - cam.y;
+					double z = m.z() + (short) ((d[i + 3] << 8) | (d[i + 4] & 255)) + 0.5 - cam.z;
+					int q = d[i + 5] & 255;
 					float dmg = q == 255 ? PlantedC4.LETHAL : q / 4f;
 					int c = color(dmg, max) & 0xFFFFFF | 0x70 << 24;
-					tile(pose, vc, (float) x, (float) y, (float) z, 0.85f, c);
+					tile(pose, vc, (float) x, (float) y, (float) z, 0.425f * (d[i + 6] & 255), c);
 				}
 			}
 		});
 		ctx.submitNodeCollector().submitCustomGeometry(ps, RenderTypes.lines(), (pose, vc) -> {
 			for (PlantedC4 bomb : bombs) {
 				Vec3 c = bomb.blastCentre().subtract(cam);
-				circle(pose, vc, c, PlantedC4.CERTAIN_DEATH, COLORS[0]);
-				circle(pose, vc, c, PlantedC4.BLAST_RADIUS, COLORS[4]);
+				circle(pose, vc, c, PlantedC4.CERTAIN_DEATH * bomb.scale(), COLORS[0]);
+				circle(pose, vc, c, PlantedC4.BLAST_RADIUS * bomb.scale(), COLORS[4]);
 			}
 		});
 	}
@@ -142,14 +169,21 @@ public final class BlastDebug {
 			return null;
 		}
 		float max = mc.player.getMaxHealth();
+		List<PlantedC4> near = bombs(mc);
+		// the nearest bomb's distances (survival: x2.5, and a crater); none planted: Minecraft Retakes'
+		float sc = near.isEmpty() ? 1f : near.getFirst().scale();
 		List<Component> lines = new ArrayList<>();
-		lines.add(DebugPanels.uni("C4 BLAST DEBUG  (/beta test_c4 0)"));
+		lines.add(DebugPanels.uni("C4 DEBUG  (" + (GunKeys.BLAST_DEBUG.isUnbound() ? "its key in Controls"
+				: GunKeys.BLAST_DEBUG.getTranslatedKeyMessage().getString()) + " to close)"));
 		lines.add(DebugPanels.uni(String.format("shockwave %.0f m/s, stopped by walls, detours cost x%.0f", PlantedC4.WAVE_SPEED,
 				1 + BlastField.CORNER)).withColor(0xC0C0C0));
-		lines.add(DebugPanels.uni("■ 0-" + fmt(PlantedC4.CERTAIN_DEATH) + " m   LETHAL at once").withColor(COLORS[0] & 0xFFFFFF));
+		if (sc > 1f) {
+			lines.add(DebugPanels.uni(String.format("survival: x%.1f, a %s m crater", sc, fmt(PlantedC4.CERTAIN_DEATH * sc))).withColor(0xFFB060));
+		}
+		lines.add(DebugPanels.uni("■ 0-" + fmt(PlantedC4.CERTAIN_DEATH * sc) + " m   LETHAL at once").withColor(COLORS[0] & 0xFFFFFF));
 		for (int i = 1; i < PlantedC4.CURVE_DISTANCE.length; i++) {
-			double a = PlantedC4.CURVE_DISTANCE[i - 1];
-			double b = PlantedC4.CURVE_DISTANCE[i];
+			double a = PlantedC4.CURVE_DISTANCE[i - 1] * sc;
+			double b = PlantedC4.CURVE_DISTANCE[i] * sc;
 			float da = i == 1 ? PlantedC4.CURVE_DAMAGE[0] : PlantedC4.CURVE_DAMAGE[i - 1];
 			float db = PlantedC4.CURVE_DAMAGE[i];
 			lines.add(DebugPanels.uni("■ " + fmt(a) + "-" + fmt(b) + " m   " + takes(da, max) + " to " + takes(db, max))
@@ -163,7 +197,7 @@ public final class BlastDebug {
 		for (PlantedC4 bomb : bombs) {
 			Map3 m = MAPS.get(bomb.getId());
 			lines.add(DebugPanels.uni(String.format("bomb #%d  fuse ~%ds  map: %s", bomb.getId(), Math.max(0, bomb.fuseAtBeep() / 20),
-					m == null ? "working it out..." : m.data().length / 4 + " floor blocks")));
+					m == null ? "working it out..." : m.data().length / 7 + " floor cells")));
 		}
 		var v = mc.player.getAttached(PlantedC4.PREVIEW);
 		if (v != null) {

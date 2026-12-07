@@ -289,6 +289,9 @@ public final class Economy {
 			}
 		} else if (dev.countercraft.BossFights.bounty(victim) > 0) {
 			return; // everyone who fought it is paid (BossFights)
+		} else if (dev.countercraft.retakes.Match.defender(victim)) {
+			award = killAward(weapon); // Minecraft Retakes: the other side's, paid as CS2 pays for an enemy
+			why = "for neutralizing an enemy";
 		} else {
 			StringBuilder w = new StringBuilder();
 			award = mobAward(victim, flags, weapon, source, w);

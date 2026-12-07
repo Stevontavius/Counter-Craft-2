@@ -1,173 +1,149 @@
 package dev.countercraft.client.skins;
 
-import com.mojang.blaze3d.platform.NativeImage;
 import dev.countercraft.CounterCraft;
+import dev.countercraft.client.loadout.LoadoutConfig;
+import dev.countercraft.client.steam.LinkedInventory;
+import dev.countercraft.client.steam.SteamLinkClient;
+import dev.countercraft.client.steam.SteamLinkScreen;
+import dev.countercraft.client.steam.SteamProfileCard;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.util.Set;
+import java.util.ArrayList;
+import java.util.List;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
-import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.ConfirmLinkScreen;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
+import net.minecraft.util.FormattedCharSequence;
 
 /**
- * Skins Options (title screen / pause menu): Skinchanger Mode unlocks every cosmetic locally; the Inventory Grabber
- * reads a Steam profile's public CS2 inventory (display name, avatar, Steam level, Skinport value) and can copy it:
- * only those items are unlocked then. View Profile opens the profile in the browser (after Minecraft's link prompt).
+ * Skins Options (title screen / pause menu): where your skins come from. Link your Steam account (Steam's own sign-in,
+ * SteamLinkClient) and your own CS2 inventory is loaded: its finishes, knives, gloves, agents and music kits unlock.
+ * Items traded in the last 7 days are trade-protected, and Steam shows them only to their owner signed in, so you open
+ * that inventory page in your own browser and paste it in (as SkinSearch does; Step by step explains it): CC2 never
+ * touches your browser or Steam session. Skinchanger Mode unlocks everything locally instead.
  */
 public final class SkinsOptionsScreen extends Screen {
-	private static final Identifier AVATAR = CounterCraft.id("dynamic/steam_avatar");
+	private static final int W = 400;
 	private final Screen parent;
-	private EditBox input;
-	private Button copy;
-	private Button view;
-	/** Survives re-inits (window resize) while the screen is open. */
-	private static SteamGrabber.Profile profile;
-	private static String status = "";
-	private static Double value;
-	private static boolean pricing;
-	private static boolean avatarReady;
-	private static Set<String> unlocks = Set.of();
-	private static String lastInput = "";
+	/** Whether the account was linked when the widgets were built (they're built again when that changes). */
+	private boolean linkedAtInit;
 
 	public SkinsOptionsScreen(Screen parent) {
 		super(Component.literal("Skins Options"));
 		this.parent = parent;
 	}
 
+	private static String linked() {
+		return SteamLinkClient.steamId();
+	}
+
 	@Override
 	protected void init() {
-		int cx = width / 2;
-		int y = 44;
-		addRenderableWidget(Checkbox.builder(Component.literal("Skinchanger Mode: unlock every skin, knife, glove, agent and music kit locally"), font)
-				.pos(cx - 170, y).maxWidth(340).selected(SkinsConfig.skinchanger()).onValueChange((c, on) -> {
+		int left = width / 2 - W / 2;
+		String id = linked();
+		linkedAtInit = id != null;
+		// your Steam account
+		if (id == null) {
+			addRenderableWidget(Button.builder(Component.literal("Sign in through Steam"), b -> signIn()).bounds(left, 66, 196, 20).build());
+		} else {
+			addRenderableWidget(Button.builder(Component.literal("Unlink"), b -> {
+				SteamLinkClient.unlink();
+				rebuildWidgets();
+			}).bounds(left + 208, 66, 192, 20).build());
+		}
+		addRenderableWidget(Button.builder(Component.literal("What linking shares"), b -> minecraft.gui.setScreen(new SteamLinkScreen(this)))
+				.bounds(id == null ? left + 204 : left + 208, id == null ? 66 : 90, id == null ? 196 : 192, 20).build());
+		// your inventory
+		int y = 150;
+		Button load = addRenderableWidget(Button.builder(Component.literal("Load from Steam"), b -> LinkedInventory.copy(true)).bounds(left, y, 196, 20).build());
+		load.active = id != null;
+		load.setTooltip(Tooltip.create(Component.literal("Loads your public CS2 inventory again (skins sold or bought since). What you pasted stays.")));
+		Button reset = addRenderableWidget(Button.builder(Component.literal("Reset"), b -> {
+			SkinsConfig.resetOwned();
+			LoadoutConfig.unequipUnowned();
+			LoadoutConfig.sync();
+			SteamLinkClient.setMessage("Inventory reset: only CS2's default items are unlocked" + (SkinsConfig.skinchanger() ? " (Skinchanger Mode still unlocks everything)." : "."));
+		}).bounds(left + 204, y, 196, 20).build());
+		reset.setTooltip(Tooltip.create(Component.literal("Locks everything you loaded or pasted, and takes off what you no longer own")));
+		y += 38;
+		pasteButtons(this, left, y, new int[] {130, 92, 80}, id);
+		Button how = addRenderableWidget(Button.builder(Component.literal("Step by step"), b -> minecraft.gui.setScreen(new HowTo())).bounds(left + 314, y, 86, 20).build());
+		how.setTooltip(Tooltip.create(Component.literal("How to add the items Steam shows only you, one step at a time")));
+		y += 28;
+		addRenderableWidget(Checkbox.builder(Component.literal("Skinchanger Mode: unlock every skin, knife, glove, agent and music kit"), font)
+				.pos(left, y).maxWidth(W).selected(SkinsConfig.skinchanger()).onValueChange((c, on) -> {
 					SkinsConfig.setSkinchanger(on);
 					if (!on) {
-						dev.countercraft.client.loadout.LoadoutConfig.unequipUnowned(); // hidden again: back to what you own
+						LoadoutConfig.unequipUnowned(); // hidden again: back to what you own
 					}
 				}).build());
-		y += 46;
-		input = new EditBox(font, cx - 170, y, 260, 20, Component.literal("SteamID / profile URL / custom URL name"));
-		input.setHint(Component.literal("SteamID64, profile URL or custom URL name").withColor(0xFF8A8A8A));
-		input.setMaxLength(200);
-		input.setValue(lastInput);
-		input.setResponder(s -> lastInput = s);
-		addRenderableWidget(input);
-		addRenderableWidget(Button.builder(Component.literal("Fetch"), b -> fetch()).bounds(cx + 95, y, 75, 20).build());
-		y += 104;
-		copy = addRenderableWidget(Button.builder(Component.literal("Copy Inventory"), b -> copyInventory()).bounds(cx - 170, y, 165, 20).build());
-		view = addRenderableWidget(Button.builder(Component.literal("View Profile"), b -> {
-			if (profile != null) {
-				ConfirmLinkScreen.confirmLinkNow(this, URI.create("https://steamcommunity.com/profiles/" + profile.id64()));
+		addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose()).bounds(width / 2 - 100, height - 28, 200, 20).build());
+	}
+
+	/** Trade-protected items, Tradable items and Paste, side by side ({@code widths}, 4 apart) on {@code screen}. */
+	private void pasteButtons(Screen screen, int x, int y, int[] widths, String id) {
+		Button prot = Button.builder(Component.literal("Trade-protected items"), b -> open(screen, id, "16")).bounds(x, y, widths[0], 20).build();
+		prot.setTooltip(Tooltip.create(Component.literal("Opens your trade-protected items in your browser: Steam shows that page only to you, signed in")));
+		x += widths[0] + 4;
+		Button trad = Button.builder(Component.literal("Tradable items"), b -> open(screen, id, "2")).bounds(x, y, widths[1], 20).build();
+		trad.setTooltip(Tooltip.create(Component.literal("Opens the rest of your inventory in your browser (this works with a private inventory too)")));
+		x += widths[1] + 4;
+		Button paste = Button.builder(Component.literal("Paste"), b -> paste()).bounds(x, y, widths[2], 20).build();
+		paste.setTooltip(Tooltip.create(Component.literal("Adds the inventory page you copied to what's unlocked")));
+		for (Button b : new Button[] {prot, trad, paste}) {
+			b.active = id != null;
+			if (screen == this) {
+				addRenderableWidget(b);
+			} else {
+				((HowTo) screen).add(b);
 			}
-		}).bounds(cx + 5, y, 165, 20).build());
-		Button reset = addRenderableWidget(Button.builder(Component.literal("Reset Inventory"), b -> {
-			SkinsConfig.resetOwned();
-			dev.countercraft.client.loadout.LoadoutConfig.unequipUnowned();
-			dev.countercraft.client.loadout.LoadoutConfig.sync();
-			status = "Inventory reset: only CS2's default items are unlocked" + (SkinsConfig.skinchanger() ? " (Skinchanger Mode still unlocks everything)" : "");
-		}).bounds(cx - 170, height - 52, 120, 20).build());
-		reset.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(
-				"Clears the items unlocked by Copy Inventory and takes off any you no longer own")));
-		addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose()).bounds(cx - 100, height - 28, 200, 20).build());
-		updateButtons();
+		}
 	}
 
-	private void updateButtons() {
-		copy.active = profile != null && !unlocks.isEmpty();
-		view.active = profile != null;
+	private void signIn() {
+		try {
+			// Minecraft's own "open this link?" screen shows the full Steam address before the browser opens
+			ConfirmLinkScreen.confirmLinkNow(this, SteamLinkClient.begin());
+		} catch (Exception e) {
+			CounterCraft.LOG.warn("[countercraft] steam sign-in couldn't start: {}", e.toString());
+		}
 	}
 
-	private void fetch() {
-		String in = input.getValue().trim();
-		if (in.isEmpty()) {
+	/** Your own inventory page (context 2: tradable, 16: trade-protected) in your browser, to copy and paste back. */
+	private void open(Screen back, String id, String context) {
+		if (id != null) {
+			SteamLinkClient.setMessage("Now copy all of the page in your browser (step 2 of Step by step), then come back and press Paste.");
+			ConfirmLinkScreen.confirmLinkNow(back, URI.create("https://steamcommunity.com/inventory/" + id + "/730/" + context + "?l=english&count=2000"));
+		}
+	}
+
+	private void paste() {
+		String id = linked();
+		if (id == null) {
 			return;
 		}
-		status = "Fetching...";
-		profile = null;
-		value = null;
-		avatarReady = false;
-		unlocks = Set.of();
-		updateButtons();
-		SteamGrabber.fetch(in).whenComplete((p, err) -> minecraft.execute(() -> {
-			if (err != null) {
-				Throwable c = err.getCause() != null ? err.getCause() : err;
-				if (c instanceof SteamGrabber.PrivateProfileException) {
-					// a private profile: refuse, with a popup
-					status = "";
-					minecraft.gui.setScreen(new net.minecraft.client.gui.screens.AlertScreen(() -> minecraft.gui.setScreen(this),
-							Component.literal("Private Profile"),
-							Component.literal(c.getMessage() + "'s Steam profile is private. Cannot fetch this profile.")));
-					return;
-				}
-				status = "Couldn't fetch: " + c.getMessage();
-				return;
-			}
-			profile = p;
-			unlocks = SteamGrabber.unlocks(p.items());
-			status = p.inventoryPrivate() ? "" : p.note() != null ? p.note() : p.items().size() + " items, " + unlocks.size() + " unlockable in Counter-Craft";
-			updateButtons();
-			loadAvatar(p.avatarUrl());
-			pricing = true;
-			SteamGrabber.prices().whenComplete((prices, perr) -> minecraft.execute(() -> {
-				pricing = false;
-				if (perr == null && profile == p) {
-					value = SteamGrabber.value(p.items(), prices);
-				}
-			}));
-		}));
-	}
-
-	private void loadAvatar(String url) {
-		if (url == null) {
+		String text = minecraft.keyboardHandler.getClipboard();
+		SteamGrabber.Pasted p = SteamGrabber.parse(text);
+		if (p.error() != null) {
+			CounterCraft.LOG.info("[countercraft] inventory paste not read ({} characters): {}", text == null ? 0 : text.length(), p.error());
+			SteamLinkClient.setMessage(p.error());
 			return;
 		}
-		HttpClient.newHttpClient().sendAsync(HttpRequest.newBuilder(URI.create(url)).build(), HttpResponse.BodyHandlers.ofByteArray())
-				.thenAccept(r -> minecraft.execute(() -> {
-					try {
-						NativeImage img = NativeImage.read(toPng(r.body()));
-						minecraft.getTextureManager().register(AVATAR, new DynamicTexture(() -> "steam avatar", img));
-						avatarReady = true;
-					} catch (Exception e) {
-						CounterCraft.LOG.info("[countercraft] avatar not loaded: {}", e.toString());
-					}
-				}));
+		int added = SkinsConfig.addOwned(SteamGrabber.unlocks(p.items()), "Steam " + id, id);
+		CounterCraft.LOG.info("[countercraft] inventory paste: {} items ({} trade-protected), {} newly unlocked", p.items().size(), p.tradeProtected(), added);
+		LoadoutConfig.sync();
+		SteamLinkClient.setMessage(p.items().size() + " items read" + (p.tradeProtected() > 0 ? " (" + p.tradeProtected() + " trade-protected)" : "") + ": "
+				+ (added > 0 ? added + " newly unlocked." : "nothing new to unlock."));
 	}
 
-	/** Steam avatars are JPEGs; Minecraft's NativeImage only reads PNG: re-encode through ImageIO. */
-	private static byte[] toPng(byte[] data) throws java.io.IOException {
-		if (data.length > 8 && (data[0] & 0xFF) == 0x89 && data[1] == 'P') {
-			return data;
+	@Override
+	public void tick() {
+		if ((linked() != null) != linkedAtInit) {
+			rebuildWidgets(); // signed in (or out) meanwhile
 		}
-		java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(data));
-		if (img == null) {
-			throw new java.io.IOException("unreadable image");
-		}
-		java.awt.image.BufferedImage rgb = new java.awt.image.BufferedImage(img.getWidth(), img.getHeight(), java.awt.image.BufferedImage.TYPE_INT_ARGB);
-		rgb.getGraphics().drawImage(img, 0, 0, null);
-		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-		javax.imageio.ImageIO.write(rgb, "png", out);
-		return out.toByteArray();
-	}
-
-	private void copyInventory() {
-		if (profile == null) {
-			return;
-		}
-		SkinsConfig.setOwned(unlocks, profile.name(), profile.id64());
-		dev.countercraft.client.loadout.LoadoutConfig.unequipUnowned();
-		dev.countercraft.client.loadout.LoadoutConfig.sync(); // someone else's inventory: the Genuine Skins tick goes at once
-		status = "Copied " + unlocks.size() + " items from " + profile.name() + (SkinsConfig.skinchanger() ? " (Skinchanger Mode is on: everything stays unlocked until you turn it off)"
-				: SkinsConfig.foreignInventory() && dev.countercraft.client.steam.SteamLinkClient.steamId() != null
-						? " (not your linked account: Genuine Skins \u2713 off until you Refresh inventory)" : "");
 	}
 
 	@Override
@@ -177,27 +153,32 @@ public final class SkinsOptionsScreen extends Screen {
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
-		int cx = width / 2;
-		g.centeredText(font, "SKINS OPTIONS", cx, 16, 0xFFFFFFFF);
-		g.text(font, "Inventory Grabber", cx - 170, 78, 0xFFBFBFBF, true);
-		int y = 116;
-		if (profile != null) {
-			if (avatarReady) {
-				g.blit(RenderPipelines.GUI_TEXTURED, AVATAR, cx - 170, y, 0f, 0f, 64, 64, 184, 184, 184, 184);
-			}
-			g.text(font, profile.name(), cx - 98, y + 2, 0xFFFFFFFF, true);
-			g.text(font, profile.level() >= 0 ? "Steam Level " + profile.level() : "Steam level hidden", cx - 98, y + 16, 0xFFB0C3D9, true);
-			String v = value != null ? String.format("Skinport value: $%,.2f", value) : pricing ? "Skinport value: loading prices..." : "Skinport value: unavailable";
-			g.text(font, v, cx - 98, y + 30, 0xFF8BC34A, true);
-			g.text(font, "SteamID64 " + profile.id64(), cx - 98, y + 44, 0xFF808080, true);
-			if (profile.inventoryPrivate()) {
-				g.text(font, "User's Inventory is Private. Cannot fetch skins", cx - 170, y + 74, 0xFFFF4040, true);
+		int left = width / 2 - W / 2;
+		g.centeredText(font, "SKINS OPTIONS", width / 2, 16, 0xFFFFFFFF);
+		g.text(font, "STEAM ACCOUNT", left, 40, 0xFFBFBFBF, true);
+		String id = linked();
+		if (id == null) {
+			g.text(font, "Link your Steam account to unlock the skins you own in CS2.", left, 54, 0xFF8A8A8A, false);
+		} else {
+			SteamProfileCard.draw(g, font, left, 54, false);
+		}
+		g.text(font, "YOUR INVENTORY", left, 126, 0xFFBFBFBF, true);
+		String summary = SkinsConfig.summary();
+		g.text(font, font.plainSubstrByWidth(summary.isEmpty() ? "Nothing loaded: only CS2's default items are unlocked." : "Unlocked: " + summary + ".", W),
+				left, 138, summary.isEmpty() ? 0xFF8A8A8A : 0xFF8BC34A, false);
+		g.text(font, "Traded in the last 7 days? Add those items here:", left, 176, 0xFF8A8A8A, false);
+		message(g, font, left, 240, W);
+		super.extractRenderState(g, mouseX, mouseY, delta);
+	}
+
+	private static void message(GuiGraphicsExtractor g, net.minecraft.client.gui.Font font, int x, int y, int w) {
+		String msg = SteamLinkClient.message();
+		if (!msg.isEmpty()) {
+			for (FormattedCharSequence line : font.split(Component.literal(msg), w)) {
+				g.text(font, line, x, y, 0xFF8FC8FF, false);
+				y += 11;
 			}
 		}
-		g.text(font, status, cx - 170, y + 74 + 26, 0xFFBFBFBF, true);
-		String src = SkinsConfig.source().isEmpty() ? "No inventory copied" : "Unlocked from " + SkinsConfig.source() + " (" + SkinsConfig.ownedCount() + " items)";
-		g.text(font, src, cx - 40, height - 46, 0xFF808080, true);
-		super.extractRenderState(g, mouseX, mouseY, delta);
 	}
 
 	@Override
@@ -208,5 +189,85 @@ public final class SkinsOptionsScreen extends Screen {
 	/** For the title screen / pause menu button. */
 	public static void open(Screen parent) {
 		net.minecraft.client.Minecraft.getInstance().gui.setScreen(new SkinsOptionsScreen(parent));
+	}
+
+	/** Step by step: adding the items Steam shows only you (trade-protected), with the buttons to do it. */
+	private final class HowTo extends Screen {
+		private static final String[] STEPS = {
+				"Press Trade-protected items below. Steam's page opens in your browser (sign in to Steam there if it asks).",
+				"Copy the whole page. Firefox: click Raw Data at the top, then Copy. Chrome or Edge: click the page, press Ctrl+A, then Ctrl+C.",
+				"Come back here and press Paste.",
+		};
+		private static final String[] NOTES = {
+				"The page only says null? Steam is limiting your connection: wait a few minutes, then reload the page.",
+				"A private inventory? Do the same with Tradable items. What you paste stays until you press Reset.",
+				"CC2 reads only the text you paste, never your browser, cookies or Steam session.",
+		};
+
+		private record Line(FormattedCharSequence text, int x, int y, int color) {
+		}
+
+		private final List<Line> lines = new ArrayList<>();
+		private int left;
+		private int w;
+		private int messageY;
+
+		HowTo() {
+			super(Component.literal("Step by step"));
+		}
+
+		void add(Button b) {
+			addRenderableWidget(b);
+		}
+
+		@Override
+		protected void init() {
+			w = Math.min(width - 32, 460);
+			left = width / 2 - w / 2;
+			lines.clear();
+			int y = para("Items traded to you in the last 7 days are trade-protected: Steam shows them only to you, so Load from Steam can't "
+					+ "see them. Copy them in from your own browser:", left, w, 34, 0xFFBFBFBF) + 6;
+			for (int i = 0; i < STEPS.length; i++) {
+				lines.add(new Line(Component.literal((i + 1) + ".").getVisualOrderText(), left, y, 0xFFFFFFFF));
+				y = para(STEPS[i], left + 12, w - 12, y, 0xFFFFFFFF) + 3;
+			}
+			int third = (w - 8) / 3;
+			pasteButtons(this, left, y + 3, new int[] {third, third, w - 8 - 2 * third}, linked());
+			y += 31;
+			for (String n : NOTES) {
+				y = para(n, left, w, y, 0xFF8A8A8A) + 2;
+			}
+			messageY = y + 6;
+			addRenderableWidget(Button.builder(Component.literal("Back"), b -> onClose()).bounds(width / 2 - 100, height - 28, 200, 20).build());
+		}
+
+		/** {@code s} wrapped to {@code width} from {@code y}; returns the y under it. */
+		private int para(String s, int x, int width, int y, int color) {
+			for (FormattedCharSequence l : font.split(Component.literal(s), width)) {
+				lines.add(new Line(l, x, y, color));
+				y += 10;
+			}
+			return y;
+		}
+
+		@Override
+		public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+			g.fill(0, 0, width, height, 0xF0101214);
+		}
+
+		@Override
+		public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+			g.centeredText(font, "ADDING TRADE-PROTECTED ITEMS", width / 2, 16, 0xFFFFFFFF);
+			for (Line l : lines) {
+				g.text(font, l.text(), l.x(), l.y(), l.color(), false);
+			}
+			message(g, font, left, messageY, w);
+			super.extractRenderState(g, mouseX, mouseY, delta);
+		}
+
+		@Override
+		public void onClose() {
+			minecraft.gui.setScreen(SkinsOptionsScreen.this);
+		}
 	}
 }

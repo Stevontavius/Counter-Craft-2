@@ -13,21 +13,31 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
  * flashes white on each of the bomb's beeps and eases back to gold, swelling with them;</li>
  * <li>CS2's line (with or without a kit) at the top right, the time left (00:09.546) at the bottom right.</li>
  * </ul>
- * It fades in over 0.4 s. Let go and it shakes and fades; finish and it zooms out brightening.
+ * It fades in over 0.4 s. Let go and it shakes and fades; finish and it zooms out brightening. On a bomb that's
+ * shorting out (planted in water, Counter-Craft's), the panel stays red and empty: "Unable to Defuse Bomb", "Bomb is
+ * malfunctioning".
  * <p>Not drawn: CS2's blur of the world behind the panel (no cheap way in Minecraft's HUD).</p>
  */
-final class DefuseBar {
+public final class DefuseBar {
 	private static final float W = 500;
 	private static final float H = 120;
 	private static final int BOMB = 0xFFB136;
 	/** CS2's SFUIHUD_InfoPanel_DefuseText / _NoKit. */
 	private static final String WITH_KIT = "You are defusing the bomb.";
 	private static final String NO_KIT = "You are defusing the bomb without a kit.";
+	/** E held on a bomb that's shorting out (PlantedC4.malfunctioning): Counter-Craft's lines. */
+	private static final String UNABLE = "Unable to Defuse Bomb";
+	private static final String MALFUNCTIONING = "Bomb is malfunctioning";
 
 	/** The defuse shown: when it started, its last progress and kit; how it ended (0 still going, 1 let go, 2 done) and when. */
 	private static long since = -1;
 	private static float progress;
 	private static boolean kit;
+	private static boolean unable;
+	/** Minecraft Retakes: it's a hostage being picked up (the same bar in CS2, its own line, no bomb). */
+	private static boolean hostage;
+	/** CS2's SFUIHUD_InfoPanel_HostageText. */
+	private static final String HOSTAGE = "You are picking up a hostage.";
 	private static double total = 10;
 	private static long progressAt;
 	private static int ended;
@@ -39,8 +49,8 @@ final class DefuseBar {
 	private DefuseBar() {
 	}
 
-	/** The bomb was defused (C4Payload.DEFUSED). */
-	static void defused() {
+	/** The bomb was defused (C4Payload.DEFUSED), or the hostage picked up. */
+	public static void defused() {
 		defusedAt = System.nanoTime();
 	}
 
@@ -50,18 +60,27 @@ final class DefuseBar {
 		for (PlantedC4 bomb : mc.level.getEntitiesOfClass(PlantedC4.class, mc.player.getBoundingBox().inflate(6))) {
 			mine = bomb.defuser() == mc.player.getId() ? bomb : mine;
 		}
-		if (mine != null) {
+		boolean wet = false;
+		if (mine == null && mc.level.getEntity(BombHud.lockedBomb()) instanceof PlantedC4 b && b.malfunctioning()) {
+			mine = b;
+			wet = true;
+		}
+		var pick = mine == null ? dev.countercraft.client.retakes.RetakesClient.pickup() : null;
+		if (mine != null || pick != null) {
 			if (since < 0 || ended != 0) {
 				since = now;
 				ended = 0;
 			}
-			if (mine.defuseProgress() != progress) {
-				progress = mine.defuseProgress();
+			unable = wet;
+			hostage = pick != null;
+			float p = wet ? 0f : hostage ? pick.progress() : mine.defuseProgress();
+			if (p != progress) {
+				progress = p;
 				progressAt = now;
 			}
-			kit = mine.defuseKit();
-			total = mine.defuseSeconds();
-			beep = mine.warningFlash();
+			kit = hostage ? pick.kit() : mine.defuseKit();
+			total = hostage ? pick.seconds() : mine.defuseSeconds();
+			beep = hostage ? 0f : mine.warningFlash();
 		} else if (since >= 0 && ended == 0) {
 			ended = defusedAt >= 0 && (now - defusedAt) / 1e9 < 0.5 ? 2 : 1;
 			endedAt = now;
@@ -133,7 +152,9 @@ final class DefuseBar {
 		float top = h * 0.66f + H * k / 2 - H / 2 * k * zoom;
 		float s = k * zoom;
 		float is = 52 * s * scale;
-		if (CsUi.iconSize("weapon_c4") != null) {
+		if (hostage) {
+			// (no hostage icon in the pack: the ring alone)
+		} else if (CsUi.iconSize("weapon_c4") != null) {
 			CsUi.iconIn(g, "weapon_c4", left + cx * s - is / 2, top + cy * s - is / 2, is, is, 1f, a << 24 | icon);
 		} else {
 			BombNotices.c4(g, left + cx * s - is / 2, top + cy * s - is / 2, is, a << 24 | icon); // no buy menu icons
@@ -142,13 +163,13 @@ final class DefuseBar {
 		int textA = a << 24;
 		float infoX = left + (14 + 95 + 20) * s;
 		float infoRight = left + (W - 20) * s;
-		String title = kit ? WITH_KIT : NO_KIT;
+		String title = unable ? UNABLE : hostage ? HOSTAGE : kit ? WITH_KIT : NO_KIT;
 		float size = CsUi.fitSize(title, infoRight - infoX, 18 * zoom, h);
 		CsUi.text(g, title, infoRight, top + 16 * s, size, h, textA | 0xFFFFFF, 1);
 		double rest = Math.max(0, (1 - shown) * total);
 		int ms = (int) Math.round(rest * 1000);
 		String time = String.format("%02d:%02d.%03d", ms / 60000, ms / 1000 % 60, ms % 1000);
-		CsUi.text(g, time, infoRight, top + (H - 16 - 17) * s, 18 * zoom, h, textA | 0xFFFFFF, 1);
+		CsUi.text(g, unable ? MALFUNCTIONING : time, infoRight, top + (H - 16 - 17) * s, 18 * zoom, h, textA | 0xFFFFFF, 1);
 	}
 
 	/** The ring's colour at this much progress: CS2's red, yellow, green. */

@@ -104,8 +104,16 @@ public final class Buying {
 	}
 
 	public static void buy(ServerPlayer player, String item) {
+		var mc = dev.countercraft.retakes.McItems.offer(item);
+		if (mc != null) {
+			// Minecraft Retakes' Minecraft Items tab
+			if (CounterCraft.retakes(player.level()) && !player.isSpectator() && !dev.countercraft.retakes.Match.refuseBuy(player)) {
+				dev.countercraft.retakes.McItems.buy(player, mc);
+			}
+			return;
+		}
 		String team = Teams.of(player);
-		if (!allowed(player, team, item) || player.isSpectator() || DayCycle.refuseBuy(player)) {
+		if (!allowed(player, team, item) || player.isSpectator() || DayCycle.refuseBuy(player) || dev.countercraft.retakes.Match.refuseBuy(player)) {
 			return;
 		}
 		int price = price(player, item);
@@ -148,12 +156,9 @@ public final class Buying {
 		}
 	}
 
-	/** Whether this player may buy {@code item}: their team's loadout; the defuse kit only with the C4 test on (CTs). */
+	/** Whether this player may buy {@code item}: their team's loadout (in Minecraft Retakes, no defuse kit for a Terrorist). */
 	public static boolean allowed(Player player, String team, String item) {
-		if (item.equals("item_defuser") && !CsInventory.c4Test(player)) {
-			return false;
-		}
-		return item.equals(NADE_KIT) || Loadouts.allowed(team, item);
+		return (item.equals(NADE_KIT) || Loadouts.allowed(team, item)) && !dev.countercraft.retakes.Match.mayNotBuy(player, team, item);
 	}
 
 	/** The nade kit: each grenade it holds is bought (and refundable) on its own, at its discounted price. */

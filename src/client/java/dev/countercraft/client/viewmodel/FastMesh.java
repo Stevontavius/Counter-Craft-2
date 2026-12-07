@@ -7,7 +7,7 @@ import org.joml.Matrix4f;
 
 /**
  * Emits a triangle mesh into an entity render type quickly. Entity render types draw quads, so each triangle goes out
- * as a quad with its last vertex repeated. Every unique vertex is transformed once (instead of once per use, with the
+ * as a quad with its last vertex repeated (into MeshTypes' triangle twin, under a shader pack: three corners). Every unique vertex is transformed once (instead of once per use, with the
  * pose and the normal matrix, as {@code addVertex(pose, ...)} / {@code setNormal(pose, ...)} do), then written with
  * the bulk {@code addVertex}. CS2 rifles are 50-70k triangles, so this is the difference between a few hundred
  * thousand matrix multiplies a frame and a fifth of that.
@@ -113,6 +113,9 @@ public final class FastMesh {
 		// the mesh's own winding, flipped when this transform mirrors (a negative determinant reverses every triangle)
 		float det = a00 * (a11 * a22 - a12 * a21) - a01 * (a10 * a22 - a12 * a20) + a02 * (a10 * a21 - a11 * a20);
 		float front = cull ? winding(idx, pos, nrm) * Math.signum(det) : 0f;
+		// a triangle buffer (MeshTypes, under a shader pack) takes three corners; a quad one, the last repeated
+		int corners = vc instanceof dev.countercraft.client.mixin.BufferBuilderAccessor b
+				&& b.countercraft$topology() == com.mojang.renderpearl.api.pipeline.PrimitiveTopology.TRIANGLES ? 3 : 4;
 		for (int t = 0; t + 2 < idx.length; t += 3) {
 			int i0 = idx[t] * 3, i1 = idx[t + 1] * 3, i2 = idx[t + 2] * 3;
 			// back-face cull on the CPU (entity render types draw both sides): the camera is at the origin of this space
@@ -122,7 +125,7 @@ public final class FastMesh {
 			if (cull && front * (nx * tp[i0] + ny * tp[i0 + 1] + nz * tp[i0 + 2]) > 0f) {
 				continue;
 			}
-			for (int k = 0; k < 4; k++) {
+			for (int k = 0; k < corners; k++) {
 				int v = idx[t + Math.min(k, 2)];
 				int o = v * 3;
 				vc.addVertex(tp[o], tp[o + 1], tp[o + 2], color, uv[v * 2], uv[v * 2 + 1], overlay, light, tn[o], tn[o + 1], tn[o + 2]);

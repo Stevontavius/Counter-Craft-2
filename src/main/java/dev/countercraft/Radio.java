@@ -15,8 +15,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Server side of CS2's radio, chat wheel and pings. Everyone hears the radio and sees pings (there are no teams yet:
- * everybody is a teammate). The speaker's location in the chat line is the biome they're in (Minecraft has no map
+ * Server side of CS2's radio, chat wheel and pings. Everyone hears the radio, and everyone in the pinger's dimension
+ * sees a ping (there are no teams yet: everybody is a teammate). The speaker's location in the chat line is the biome they're in (Minecraft has no map
  * callouts yet). The voice is the default T agent's (Phoenix), chosen on each client from the same seed.
  */
 public final class Radio {
@@ -64,6 +64,15 @@ public final class Radio {
 		speak(from, concept, label);
 	}
 
+	/**
+	 * Planting the C4 ({@link dev.countercraft.gun.C4Item}): a T's agent says its planting line (CS2's TLK_PlantingBomb);
+	 * every planter, T or CT, shows in chat saying so.
+	 */
+	public static void planting(ServerPlayer from) {
+		boolean ct = dev.countercraft.team.Teams.CT.equals(dev.countercraft.team.Teams.of(from));
+		speak(from, ct ? "" : "PlantingBomb", "Planting the bomb");
+	}
+
 	private static void speak(ServerPlayer from, String concept, String label) {
 		String location = from.level().getBiome(from.blockPosition()).unwrapKey()
 				.map(k -> "biome." + k.identifier().getNamespace() + "." + k.identifier().getPath()).orElse("");
@@ -71,15 +80,26 @@ public final class Radio {
 		broadcast(from.level().getServer().getPlayerList().getPlayers(), fx);
 	}
 
-	/** A ping: shown to everyone, in the pinger's colour; limited by tokens. */
+	/**
+	 * A ping: shown to everyone in the pinger's dimension, in the pinger's colour; limited by tokens. It reaches as far
+	 * as the server's view distance (a distant ping is on something the pinger can see). What it's on comes from the
+	 * client and is only a name to label it by: a registry id, or a player's name, which the server fills in itself.
+	 */
 	public static void ping(ServerPlayer from, PingPayload p) {
 		Vec3 at = new Vec3(p.x(), p.y(), p.z());
-		if (!Double.isFinite(at.x) || at.distanceTo(from.getEyePosition()) > 512 || !allow(PINGS, from, PING_TOKENS, PING_TOKEN_TICKS)) {
+		var server = from.level().getServer();
+		double reach = Math.max(512, (server.getPlayerList().getViewDistance() + 2) * 16.0);
+		if (!Double.isFinite(at.x) || !Double.isFinite(at.y) || !Double.isFinite(at.z) || at.distanceTo(from.getEyePosition()) > reach
+				|| !allow(PINGS, from, PING_TOKENS, PING_TOKEN_TICKS)) {
 			return;
 		}
-		List<ServerPlayer> all = from.level().getServer().getPlayerList().getPlayers();
-		int color = Math.max(0, all.indexOf(from)) % 5;
-		broadcast(all, new PingPayload(from.getId(), color, at.x, at.y, at.z, p.urgent()));
+		PingPayload.Kind kind = PingPayload.Kind.of(p.kind());
+		String subject = p.subject().length() <= 80 && net.minecraft.resources.Identifier.tryParse(p.subject()) != null ? p.subject() : "";
+		if (kind == PingPayload.Kind.PLAYER) {
+			subject = from.level().getEntity(p.entity()) instanceof ServerPlayer target ? target.getName().getString() : "";
+		}
+		int color = Math.max(0, server.getPlayerList().getPlayers().indexOf(from)) % 5;
+		broadcast(from.level().players(), new PingPayload(from.getId(), color, at.x, at.y, at.z, p.urgent(), kind.ordinal(), p.entity(), subject));
 	}
 
 	private static boolean allow(Map<UUID, Deque<Long>> log, ServerPlayer p, int max, long window) {

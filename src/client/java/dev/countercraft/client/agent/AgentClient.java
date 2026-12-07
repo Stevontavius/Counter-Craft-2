@@ -39,11 +39,12 @@ public final class AgentClient {
 	public static final String AGENT = "tm_phoenix";
 	public static final String AGENT_CT = "ctm_sas";
 	private static final double UNITS = 39.37;
-	/** First-person legs without the GPU path (no near clip there): the body sits this far behind the eye, so looking down the waist is just behind straight down
-	 * and the feet are ahead (matched by eye to a CS2 screenshot). */
-	private static final float LEGS_BACK = 0.18f;
 	/** First-person legs: the pelvis stays at least this far below the eye. */
 	private static final float LEGS_EYE_CLEARANCE = 0.45f;
+	/** First-person legs: how far above the bottom edge of the view their cut-off top is kept out of sight (degrees). */
+	private static final double LEGS_EDGE_MARGIN = 4;
+	/** First-person legs: at most this far back (blocks; see legsWarp). */
+	private static final double LEGS_MAX_BACK = 1.2;
 
 	private static AgentData data;
 	private static boolean loadFailed;
@@ -72,6 +73,14 @@ public final class AgentClient {
 		Vec3 muzzle;
 		long muzzleAt;
 		String team = dev.countercraft.team.Teams.T;
+		/** Minecraft's armor layer draws the helmet from a state of its own (unturned head, only the head slot). */
+		net.minecraft.client.renderer.entity.state.HumanoidRenderState helmetState;
+		/** Whether the off-hand item is drawn (not in CS mode: the CS hotbar has no off hand). */
+		boolean offhand;
+		/** A shield in the left hand: how far its arm is up into the block (0 at rest, 1 blocking). */
+		float shieldBlock = -1f;
+		/** Sitting (riding): 0 standing .. 1 seated, eased. */
+		float sit;
 
 		State(AgentData d) {
 			anim = new AgentAnimator(d);
@@ -178,8 +187,64 @@ public final class AgentClient {
 		}
 		float dt = s.lastNanos == 0 ? 0f : (now - s.lastNanos) / 1e9f;
 		s.lastNanos = now;
+		String intro = dev.countercraft.client.retakes.TeamIntroScreen.clip(p);
+		if (intro != null && s.anim.showClip(intro, dev.countercraft.client.retakes.TeamIntroScreen.clipTime())) {
+			s.anim.bodyYaw = p.getYRot(); // Minecraft Retakes' team intro: CS2's gesture, facing the camera
+			return s.anim;
+		}
 		s.anim.update(input(p, s, partialTick, dt));
+		shield(p, s, dt);
+		sit(p, s, dt);
 		return s.anim;
+	}
+
+	/** How long sitting down or standing up takes (s; by eye). */
+	private static final float SIT_TIME = 0.15f;
+	/** Seated, the pelvis comes down to this height above the rider's position (blocks: Minecraft's sitting hips). */
+	private static final float SEAT_HEIGHT = 0.72f;
+
+	/** Riding anything (Minecraft sits every rider): the legs bent forward ({@link AgentAim#sitLegs}). */
+	private static void sit(AbstractClientPlayer p, State s, float dt) {
+		float target = seated(p) ? 1f : 0f;
+		s.sit += Math.signum(target - s.sit) * Math.min(Math.abs(target - s.sit), dt / SIT_TIME);
+		if (s.sit > 0f) {
+			AgentAim.sitLegs(data.skeleton(), s.anim.model, s.sit);
+		}
+	}
+
+	private static boolean seated(AbstractClientPlayer p) {
+		return p.isPassenger(); // (as Minecraft's own model: every rider sits)
+	}
+
+	/** How far down a seated agent is drawn (blocks): its pelvis down to the seat. */
+	private static float sitDrop(State s) {
+		int pelvis = data.skeleton().index("pelvis");
+		return pelvis < 0 ? 0f : Math.max(0f, s.anim.model[pelvis * 12 + 7] - SEAT_HEIGHT) * s.sit;
+	}
+
+	/** How long a shield's arm takes to come up into the block, or down out of it (s; set by eye). */
+	private static final float SHIELD_RAISE = 0.15f;
+
+	/** The off hand: its arm held at the side holding what's in it (a shield bent up in front while blocking). */
+	private static void shield(AbstractClientPlayer p, State s, float dt) {
+		s.offhand = !p.getOffhandItem().isEmpty() && (p == Minecraft.getInstance().player
+				? !dev.countercraft.team.CsInventory.active(p)
+				// others' CS mode isn't known here: a CS weapon in hand is taken as CS mode
+				: !(p.getMainHandItem().getItem() instanceof CsWeapon));
+		if (!s.offhand) {
+			s.shieldBlock = -1f;
+			return;
+		}
+		if (!(p.getOffhandItem().getItem() instanceof net.minecraft.world.item.ShieldItem)) {
+			// anything else: the arm at rest at the side, holding it (AgentRenderer.submitOffhand)
+			s.shieldBlock = -1f;
+			AgentAim.shieldArm(data.skeleton(), s.anim.model, s.anim.aimYaw(), 0f);
+			return;
+		}
+		float target = p.isUsingItem() && p.getUsedItemHand() == net.minecraft.world.InteractionHand.OFF_HAND ? 1f : 0f;
+		s.shieldBlock = s.shieldBlock < 0f ? target : s.shieldBlock + Math.signum(target - s.shieldBlock)
+				* Math.min(Math.abs(target - s.shieldBlock), dt / SHIELD_RAISE);
+		AgentAim.shieldArm(data.skeleton(), s.anim.model, s.anim.aimYaw(), s.shieldBlock);
 	}
 
 	/** Gliding: the aim, relative to a body lying along the flight, that looks ahead (CS2's aim reaches about -89). */
@@ -210,6 +275,13 @@ public final class AgentClient {
 			double sp = Math.hypot(s.vx, s.vz);
 			in.walking = sp > 5 && sp < 150 && in.crouch < 0.5f;
 		}
+		if (seated(p)) {
+			// carried, not walking: the legs sit (sit), the rest stands still
+			s.vx = 0;
+			s.vy = 0;
+			s.vz = 0;
+			in.onGround = true;
+		}
 		in.vx = s.vx;
 		in.vy = s.vy;
 		in.vz = s.vz;
@@ -221,20 +293,17 @@ public final class AgentClient {
 			in.defusing |= bomb.defuser() == p.getId();
 		}
 		in.yaw = p.getViewYRot(partialTick);
-		// first person: the visible body (legs, belly) stays upright; looking up / down only moves the head and arms,
-		// which the viewmodel stands in for. Third person bends the spine with the aim as CS2 does.
-		Minecraft mc = Minecraft.getInstance();
-		boolean firstPerson = p == mc.player && mc.options.getCameraType().isFirstPerson();
-		in.pitch = firstPerson ? 0f : p.getViewXRot(partialTick);
-		if (!firstPerson && p.isFallFlying()) {
+		// the third-person pose in first person too: a shader pack's shadow pass draws your agent (its shadow is CS2's
+		// world model's, as in CS2), and your first-person legs are the same body below the waist (submitLegs)
+		in.pitch = p.getViewXRot(partialTick);
+		if (p.isFallFlying()) {
 			// gliding, the body lies along the flight (see submit): the head and arms look ahead along it
 			float t = p.getFallFlyingTicks() + partialTick;
 			in.pitch += (GLIDE_PITCH - in.pitch) * Math.min(1f, t * t / 100f);
-		} else if (!firstPerson) {
+		} else {
 			// swimming (and crawling) lies flat the same way: the same look ahead
 			in.pitch += (GLIDE_PITCH - in.pitch) * p.getSwimAmount(partialTick);
 		}
-		in.uprightTorso = firstPerson;
 		if (!in.onGround) {
 			Vec3 from = p.getPosition(partialTick);
 			BlockHitResult hit = p.level().clip(new ClipContext(from, from.add(0, -6, 0), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p));
@@ -343,12 +412,27 @@ public final class AgentClient {
 	public record Snapshot(String agent, float[] model, float bodyYaw) {
 	}
 
+	/** A hit on this player: their agent flinches (CS2's flinch for {@code group}, from {@code fromX, fromZ}: see AgentAnimator). */
+	public static void flinch(int entityId, int group, double fromX, double fromZ) {
+		State s = STATES.get(entityId);
+		if (s != null && !Float.isNaN(s.anim.bodyYaw)) {
+			s.anim.flinch(group, fromX, fromZ);
+		}
+	}
+
 	public static Snapshot snapshot(int entityId) {
 		State s = STATES.get(entityId);
 		if (data == null || s == null || Float.isNaN(s.anim.bodyYaw)) {
 			return null;
 		}
 		return new Snapshot(s.agent, s.anim.model.clone(), s.anim.bodyYaw);
+	}
+
+	/** Where bone {@code name} of this player's agent is, their feet at {@code feet} (as last animated), or null. */
+	public static Vec3 boneAt(int entityId, Vec3 feet, String name) {
+		State s = STATES.get(entityId);
+		int b = data == null ? -1 : data.skeleton().index(name);
+		return s == null || b < 0 || Float.isNaN(s.anim.bodyYaw) ? null : bone(s.anim, feet, b);
 	}
 
 	/** Where this player's agent drew its gun's muzzle in the last 0.2 s (world position), or null. */
@@ -369,7 +453,9 @@ public final class AgentClient {
 		if (s == null || !s.visible || Float.isNaN(s.anim.bodyYaw)) {
 			return false;
 		}
-		int overlay = net.minecraft.client.renderer.entity.LivingEntityRenderer.getOverlayCoords(state, 0f);
+		// a hit that flinches doesn't flash them red too (HitReactions)
+		int overlay = dev.countercraft.client.HitReactions.flinching(state.id) ? net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY
+				: net.minecraft.client.renderer.entity.LivingEntityRenderer.getOverlayCoords(state, 0f);
 		ps.pushPose();
 		if (state.isFallFlying && !state.isAutoSpinAttack) {
 			// gliding: lying flat along the flight, head first, as Minecraft tips the player (the turn about the feet); the
@@ -390,6 +476,8 @@ public final class AgentClient {
 				ps.translate(0f, -1f, -0.3f);
 			}
 			ps.rotate(com.mojang.math.Axis.YP.rotationDegrees(s.anim.bodyYaw));
+		} else if (s.sit > 0f) {
+			ps.translate(0f, -sitDrop(s), 0f);
 		}
 		s.renderer.lastMuzzle = null;
 		s.renderer.finish = s.skin;
@@ -400,7 +488,8 @@ public final class AgentClient {
 		} finally {
 			s.renderer.outline = 0;
 		}
-		if (s.renderer.lastMuzzle != null) {
+		// not in a shader pack's shadow pass: that pose is the sun's, not the camera's
+		if (s.renderer.lastMuzzle != null && !dev.countercraft.client.shaders.CcShaders.shadowPass()) {
 			org.joml.Vector3f m = s.renderer.lastMuzzle;
 			s.muzzle = Minecraft.getInstance().gameRenderer.mainCamera().position().add(m.x(), m.y(), m.z());
 			s.muzzleAt = System.nanoTime();
@@ -410,6 +499,15 @@ public final class AgentClient {
 			String knife = s.heldBlock ? null : dev.countercraft.team.Teams.CT.equals(s.team) ? "knife_ct" : "knife_t";
 			s.renderer.submitItem(data, s.anim, state.rightHandItemState, state.rightHandItemStack, state, ps, collector, state.lightCoords, overlay,
 					state.outlineColor, knife);
+		}
+		if (s.offhand && !state.leftHandItemState.isEmpty()) {
+			s.renderer.submitOffhand(data, s.anim, state.leftHandItemState, s.shieldBlock, ps, collector, state.lightCoords, overlay, state.outlineColor);
+		}
+		if (renderer != null && !state.headEquipment.isEmpty()) {
+			if (s.helmetState == null) {
+				s.helmetState = helmetState(renderer);
+			}
+			helmet(state.headEquipment, s.helmetState, s.anim, ps, collector, state.lightCoords, state.outlineColor, renderer);
 		}
 		wings(state, ps, collector, s, renderer);
 		ps.popPose();
@@ -445,6 +543,78 @@ public final class AgentClient {
 		}
 	}
 
+	/** A render state for {@link #helmet} (one per agent: the armor layer reads it when the frame draws). */
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	static net.minecraft.client.renderer.entity.state.HumanoidRenderState helmetState(net.minecraft.client.renderer.entity.LivingEntityRenderer<?, ?, ?> renderer) {
+		var st = ((net.minecraft.client.renderer.entity.LivingEntityRenderer) renderer).createRenderState();
+		return st instanceof net.minecraft.client.renderer.entity.state.HumanoidRenderState h ? h : null;
+	}
+
+	/**
+	 * A Minecraft helmet (anything worn on the head with an equipment model: helmets, a turtle shell) on the agent's head:
+	 * Minecraft's own armor layer drawing only the head piece, its head unturned, at the agent's head bone turned with
+	 * its aim, scaled to the agent's real-world head (size and offset set by eye). A carved pumpkin or a mob head has no
+	 * equipment model and isn't drawn. Also the menus' paperdolls (AgentPip).
+	 */
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	public static void helmet(net.minecraft.world.item.ItemStack head, net.minecraft.client.renderer.entity.state.HumanoidRenderState hs, AgentAnimator anim,
+			PoseStack ps, net.minecraft.client.renderer.SubmitNodeCollector collector, int light, int outline,
+			net.minecraft.client.renderer.entity.LivingEntityRenderer<?, ?, ?> renderer) {
+		int bone = data == null ? -1 : data.skeleton().index("head_0");
+		if (hs == null || bone < 0 || !net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer.shouldRender(head, net.minecraft.world.entity.EquipmentSlot.HEAD)) {
+			return;
+		}
+		float[] m = anim.model;
+		ps.pushPose();
+		ps.rotate(com.mojang.math.Axis.YP.rotationDegrees(-anim.bodyYaw));
+		ps.translate(m[bone * 12 + 3], m[bone * 12 + 7], m[bone * 12 + 11]);
+		ps.rotate(com.mojang.math.Axis.YP.rotationDegrees(anim.aimYaw()));
+		ps.rotate(com.mojang.math.Axis.XP.rotationDegrees(-anim.aimPitch()));
+		ps.translate(0f, HELMET_UP, HELMET_FORWARD);
+		helmetAt(head, hs, ps, collector, light, outline, renderer, HELMET_SCALE);
+		ps.popPose();
+	}
+
+	/**
+	 * Minecraft's armor layer drawing only a helmet, {@code ps} at the neck of a head facing +Z with +Y up, {@code scale}
+	 * x Minecraft's size (its pivot at the neck, as Minecraft's head's).
+	 */
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	static void helmetAt(net.minecraft.world.item.ItemStack head, net.minecraft.client.renderer.entity.state.HumanoidRenderState hs, PoseStack ps,
+			net.minecraft.client.renderer.SubmitNodeCollector collector, int light, int outline,
+			net.minecraft.client.renderer.entity.LivingEntityRenderer<?, ?, ?> renderer, float scale) {
+		if (hs == null || !net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer.shouldRender(head, net.minecraft.world.entity.EquipmentSlot.HEAD)) {
+			return;
+		}
+		for (var layer : ((dev.countercraft.client.mixin.LivingEntityRendererInvoker) renderer).countercraft$layers()) {
+			if (layer instanceof net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer armor) {
+				hs.headEquipment = head;
+				hs.chestEquipment = net.minecraft.world.item.ItemStack.EMPTY;
+				hs.legsEquipment = net.minecraft.world.item.ItemStack.EMPTY;
+				hs.feetEquipment = net.minecraft.world.item.ItemStack.EMPTY;
+				hs.isBaby = false;
+				hs.yRot = 0f;
+				hs.xRot = 0f;
+				hs.lightCoords = light;
+				hs.outlineColor = outline;
+				ps.pushPose();
+				ps.scale(scale, scale, scale);
+				ps.rotate(com.mojang.math.Axis.XP.rotationDegrees(180f));
+				armor.submit(ps, collector, light, hs, 0f, 0f);
+				ps.popPose();
+				return;
+			}
+		}
+	}
+
+	/**
+	 * The helmet on an agent: its size (x Minecraft's: about 0.26 blocks across, round the agent's head and hair, not the
+	 * head's own size, which clipped it) and how far its base sits above / ahead of the head bone (blocks). By eye.
+	 */
+	private static final float HELMET_SCALE = 0.42f;
+	private static final float HELMET_UP = -0.012f;
+	private static final float HELMET_FORWARD = 0.03f;
+
 	/** Where the elytra hangs from on an agent: above the chest bone (blocks), behind it (the vest's depth). */
 	private static final float WINGS_LIFT = 0.1f;
 	private static final float WINGS_BACK = 0.12f;
@@ -479,8 +649,16 @@ public final class AgentClient {
 			return agentFor(team);
 		}
 		String chosen = dev.countercraft.team.Cosmetics.of(p).agent();
-		if (!chosen.isEmpty() && data != null && data.model(chosen) != null) {
+		if (!chosen.isEmpty() && !chosen.startsWith("?") && data != null && data.model(chosen) != null) {
 			return chosen;
+		}
+		if (!chosen.isEmpty() && data != null) {
+			// a bot's: "?seed" (or a name this pack hasn't got): one of the team's agents, the same on every client
+			var agents = dev.countercraft.client.skins.Agents.forTeam(team).stream().map(dev.countercraft.client.skins.Agents.Agent::model)
+					.filter(m -> data.model(m) != null).toList();
+			if (!agents.isEmpty()) {
+				return agents.get(Math.floorMod(chosen.hashCode(), agents.size()));
+			}
 		}
 		String a = dev.countercraft.team.Teams.CT.equals(team) ? AGENT_CT : AGENT;
 		return data != null && data.model(a) == null ? AGENT : a;
@@ -495,44 +673,122 @@ public final class AgentClient {
 	}
 
 	/**
-	 * First person: CS2 shows your own legs when you look down. Draw the local player's agent without the upper body
-	 * (which the viewmodel replaces), a little behind the eye.
+	 * First person: CS2 shows your own legs when you look down. Your agent below the waist (the viewmodel stands in for
+	 * the rest), from the same third-person pose that casts your shadow, its feet where they are and its legs leaning
+	 * back (on the GPU) just enough that the top where it's cut off never comes into view (legsWarp). CS2's own trick, a
+	 * near plane for its legs layer, cut the body open and showed its inside when looking down.
 	 */
 	public static void submitLegs(LevelRenderContext ctx) {
 		Minecraft mc = Minecraft.getInstance();
 		LocalPlayer p = mc.player;
 		if (data == null || p == null || !mc.options.getCameraType().isFirstPerson() || p.isSpectator() || p.isSleeping() || p.isDeadOrDying()
-				|| !dev.countercraft.client.options.CcOptions.firstPersonLegs()) {
-			return;
+				|| !dev.countercraft.client.options.CcOptions.firstPersonLegs() || dev.countercraft.client.shaders.CcShaders.shadowPass()
+				|| mc.gameRenderer.mainCamera().isDetached()) {
+			return; // (a shader pack's shadow pass draws your whole agent for the shadow instead; a camera away from you, e.g.
+			// the team intro's, sees your whole agent already)
 		}
 		float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
 		AgentAnimator a = animate(p, partial);
-		if (a == null) {
+		AgentModel model = data.model(agentFor(dev.countercraft.team.Teams.of(p)));
+		if (a == null || model == null) {
 			return;
 		}
 		Camera cam = mc.gameRenderer.mainCamera();
 		Vec3 pos = p.getPosition(partial).subtract(cam.position());
-		double yr = Math.toRadians(a.bodyYaw);
-		// like CS2 (measured: the front toe lands 0.52 m ahead of the eye, as the model has it), the body stands right under
-		// the eye; the GPU path's near clip hides the cut-off body. Without it, push the body back as before.
-		double back = dev.countercraft.client.gpu.GpuAgents.active() ? 0.0 : LEGS_BACK;
-		pos = pos.add(Math.sin(yr) * back, 0, -Math.cos(yr) * back);
-		// never let the body reach the camera (crouch-jumps tuck the legs up): keep the pelvis well below the eye, and
-		// the neck base below it too
-		double drop = 0;
-		int pelvis = data.skeleton().index("pelvis");
-		if (pelvis >= 0) {
-			drop = Math.max(drop, pos.y + a.model[pelvis * 12 + 7] + LEGS_EYE_CLEARANCE);
+		State st = state(p.getId());
+		// lying along a glide or a swim, as third person draws it (see submit): no lean, the legs are behind you
+		float swim = p.getSwimAmount(partial);
+		boolean lying = p.isFallFlying() || swim > 0f;
+		if (st.sit > 0f) {
+			pos = pos.add(0, -sitDrop(st), 0);
 		}
-		if (drop > 0) {
-			pos = pos.add(0, -drop, 0);
+		// never let the body reach the camera (crouch-jumps tuck the legs up): keep the pelvis well below the eye
+		int pelvis = data.skeleton().index("pelvis");
+		if (pelvis >= 0 && !lying) {
+			double drop = pos.y + a.model[pelvis * 12 + 7] + LEGS_EYE_CLEARANCE;
+			if (drop > 0) {
+				pos = pos.add(0, -drop, 0);
+			}
+		}
+		AgentRenderer r = renderer(p.getId());
+		float[] warp = lying ? null : legsWarp(r.legsTop(data, model), a, pos, cam);
+		boolean gpu = dev.countercraft.client.gpu.GpuAgents.active();
+		if (warp != null && !gpu) {
+			pos = pos.add(warp[0], 0, warp[1]); // the CPU path can't lean them: the legs just stand that far back
 		}
 		PoseStack ps = ctx.poseStack();
 		ps.pushPose();
 		ps.translate(pos.x, pos.y, pos.z);
+		if (p.isFallFlying()) {
+			ps.rotate(com.mojang.math.Axis.YP.rotationDegrees(-a.bodyYaw));
+			ps.rotate(com.mojang.math.Axis.XP.rotationDegrees(90f + p.getViewXRot(partial)));
+			ps.rotate(com.mojang.math.Axis.YP.rotationDegrees(a.bodyYaw));
+		} else if (swim > 0f) {
+			ps.rotate(com.mojang.math.Axis.YP.rotationDegrees(-a.bodyYaw));
+			ps.rotate(com.mojang.math.Axis.XP.rotationDegrees(swim * (p.isInWater() ? 90f + p.getViewXRot(partial) : 90f)));
+			if (p.isVisuallySwimming()) {
+				ps.translate(0f, -1f, -0.3f);
+			}
+			ps.rotate(com.mojang.math.Axis.YP.rotationDegrees(a.bodyYaw));
+		}
 		int light = net.minecraft.util.LightCoordsUtil.getLightCoords(p.level(), BlockPos.containing(p.getEyePosition(partial)));
-		renderer(p.getId()).submit(data, data.model(agentFor(dev.countercraft.team.Teams.of(p))), a, null, ps, ctx.submitNodeCollector(), light,
-				OverlayTexture.NO_OVERLAY, true);
+		dev.countercraft.client.gpu.GpuAgents.legsWarp = gpu ? warp : null;
+		try {
+			r.submit(data, model, a, null, ps, ctx.submitNodeCollector(), light, OverlayTexture.NO_OVERLAY, true);
+		} finally {
+			dev.countercraft.client.gpu.GpuAgents.legsWarp = null;
+		}
 		ps.popPose();
 	}
+
+	/**
+	 * Your first-person legs (drawn at {@code pos}, camera-relative), leaning back: the feet stay where they are (over
+	 * their shadow) and the legs lean back up to their cut-off top ({@code top}: AgentRenderer.legsTop), along the view's
+	 * heading, by the least that keeps that top below the bottom of the view even looking straight down. The same lean
+	 * at every pitch (a lean worked out per pitch stretched the legs as you looked down; the user asked for one steady
+	 * stretch), eased to stance changes and the walk's bob. {the lean at the top x, z (camera-relative, blocks), the
+	 * feet's height, the top's height (camera-relative)}; null without a pelvis.
+	 */
+	private static float[] legsWarp(float[] top, AgentAnimator a, Vec3 pos, Camera cam) {
+		AgentSkeleton skel = data.skeleton();
+		int pelvis = skel.index("pelvis");
+		if (top == null || pelvis < 0) {
+			return null;
+		}
+		double yaw = Math.toRadians(cam.yRot());
+		double fx = -Math.sin(yaw), fz = Math.cos(yaw); // the view's heading on the ground
+		Vec3 hip = bone(a, pos, pelvis);
+		// how far the top reaches ahead along the view's heading: its reach that way round the body (model space; the
+		// two directions either side of the heading, the further)
+		double by = Math.toRadians(a.bodyYaw);
+		double mx = fx * Math.cos(by) + fz * Math.sin(by), mz = -fx * Math.sin(by) + fz * Math.cos(by);
+		double turn = (Math.atan2(mx, mz) / (2 * Math.PI) + 1) * AgentRenderer.LEGS_DIRECTIONS;
+		int d0 = (int) Math.floor(turn) % AgentRenderer.LEGS_DIRECTIONS;
+		double reach = Math.max(top[1 + d0], top[1 + (d0 + 1) % AgentRenderer.LEGS_DIRECTIONS]);
+		double ahead = hip.x * fx + hip.z * fz + reach; // the top's front, ahead of the eye
+		double cut = hip.y + top[0]; // and its height (camera-relative: below the eye)
+		double below = -cut;
+		// straight down, the view's bottom edge is this far past the vertical, back under you
+		double past = Math.toRadians(cam.getFov() / 2 + LEGS_EDGE_MARGIN);
+		double need = below <= 0.05 ? LEGS_MAX_BACK : Math.min(LEGS_MAX_BACK, Math.max(0, ahead + below * Math.tan(past)));
+		long now = System.nanoTime();
+		double dt = legsAt == 0 ? 1 : (now - legsAt) / 1e9;
+		legsAt = now;
+		legsBack = legsBack < 0 ? need : legsBack + (need - legsBack) * Math.min(1, dt * LEGS_EASE);
+		return new float[] {(float) (-fx * legsBack), (float) (-fz * legsBack), (float) pos.y, (float) cut};
+	}
+
+	/** The legs' lean back (blocks, eased: see legsWarp) and when it was last worked out. */
+	private static double legsBack = -1;
+	private static long legsAt;
+	/** How quickly the lean follows a stance change (per second). */
+	private static final double LEGS_EASE = 6;
+
+	/** Bone {@code b} of the agent drawn at {@code pos} (camera-relative), turned to its body yaw. */
+	private static Vec3 bone(AgentAnimator a, Vec3 pos, int b) {
+		double r = Math.toRadians(-a.bodyYaw); // as AgentRenderer turns it (about +Y)
+		double x = a.model[b * 12 + 3], y = a.model[b * 12 + 7], z = a.model[b * 12 + 11];
+		return pos.add(x * Math.cos(r) + z * Math.sin(r), y, -x * Math.sin(r) + z * Math.cos(r));
+	}
+
 }

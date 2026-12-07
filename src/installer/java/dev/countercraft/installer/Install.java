@@ -46,7 +46,7 @@ import javax.imageio.ImageIO;
  * interrupted copy is redone (by size and date) the next time.
  */
 final class Install {
-	static final String RELEASE = "BETA 1.3.1";
+	static final String RELEASE = "BETA 1.4";
 	static final String PACK = "CounterCraft-CS2-Assets";
 	static final String MC = "26.3";
 	static final String LOADER = "0.19.5";
@@ -246,7 +246,9 @@ final class Install {
 	static void modUpdate(Path dir, Consumer<String> log) throws IOException {
 		Path record = dir.resolve(RECORD);
 		Map<String, Object> r = Json.object(Files.readString(record));
+		boolean shaders = shaderModsFor(record);
 		List<String> jars = mods(dir.resolve("mods"), record, log);
+		r.put("shaderMods", shaders);
 		Object launcher = r.get("launcher");
 		if ("Minecraft Launcher".equals(launcher)) {
 			officialVersion(dir, log);
@@ -361,10 +363,81 @@ final class Install {
 
 	// ---- shared pieces
 
-	/** The bundled mod and Fabric API into mods/, and out with jars an earlier Counter-Craft 2 install put there. */
+	/** Sodium and Iris for CC2 Shaders (the installer's optional choice), from Modrinth: these versions (as gradle.properties). */
+	static final String SODIUM_VERSION = "mc26.3-0.9.2-fabric";
+	static final String IRIS_VERSION = "1.11.7+26.3-fabric";
+	/** The installer's choice for this install, or null: keep what the install's record says (an update keeps them). */
+	static volatile Boolean shaderMods;
+
+	/** Whether an install has Sodium + Iris from Counter-Craft 2 (its record says so). */
+	static boolean shaderModsOf(Path record) {
+		try {
+			return Boolean.TRUE.equals(Json.object(Files.readString(record)).get("shaderMods"));
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	private static boolean shaderModsFor(Path record) {
+		return shaderMods != null ? shaderMods : shaderModsOf(record);
+	}
+
+	/**
+	 * Sodium and Iris, downloaded from Modrinth (their own licenses: Sodium's PolyForm Shield, Iris's LGPL; Counter-Craft 2
+	 * doesn't include them), each checked against Modrinth's SHA-512.
+	 */
+	private static Map<String, byte[]> shaderModJars(Consumer<String> log) throws IOException {
+		Map<String, byte[]> out = new LinkedHashMap<>();
+		for (String[] m : new String[][] {{"sodium", SODIUM_VERSION}, {"iris", IRIS_VERSION}}) {
+			String api = "https://api.modrinth.com/v2/project/" + m[0] + "/version/" + java.net.URLEncoder.encode(m[1], StandardCharsets.UTF_8);
+			Object v = Json.parse(new String(fetch(api), StandardCharsets.UTF_8));
+			if (!(v instanceof Map<?, ?> version) || !(version.get("files") instanceof List<?> files) || files.isEmpty()) {
+				throw new IOException(m[0] + " " + m[1] + " isn't on Modrinth");
+			}
+			Map<?, ?> file = null;
+			for (Object o : files) {
+				if (o instanceof Map<?, ?> f && (file == null || Boolean.TRUE.equals(f.get("primary")))) {
+					file = f;
+				}
+			}
+			String name = String.valueOf(file.get("filename"));
+			String want = file.get("hashes") instanceof Map<?, ?> h ? String.valueOf(h.get("sha512")) : "";
+			byte[] data = fetch(String.valueOf(file.get("url")));
+			String got;
+			try {
+				got = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-512").digest(data));
+			} catch (java.security.NoSuchAlgorithmException e) {
+				throw new IOException(e);
+			}
+			if (!got.equalsIgnoreCase(want) || name.contains("/") || name.contains("\\") || !name.endsWith(".jar")) {
+				throw new IOException(name + " from Modrinth didn't check out (its SHA-512 doesn't match)");
+			}
+			out.put(name, data);
+			log.accept("  " + name + ": downloaded from Modrinth (" + data.length / 1024 + " KB, checked)");
+		}
+		return out;
+	}
+
+	private static byte[] fetch(String url) throws IOException {
+		java.net.URLConnection c = java.net.URI.create(url).toURL().openConnection();
+		c.setConnectTimeout(15_000);
+		c.setReadTimeout(60_000);
+		c.setRequestProperty("User-Agent", "Stevontavius/Counter-Craft-2-Installer/" + RELEASE.replace(' ', '-'));
+		try (InputStream in = c.getInputStream()) {
+			return in.readAllBytes();
+		}
+	}
+
+	/**
+	 * The bundled mod and Fabric API into mods/ (with Sodium and Iris from Modrinth when the install has them), and out
+	 * with jars an earlier Counter-Craft 2 install put there.
+	 */
 	static List<String> mods(Path modsDir, Path record, Consumer<String> log) throws IOException {
 		Files.createDirectories(modsDir);
-		Map<String, byte[]> jars = bundledMods();
+		Map<String, byte[]> jars = new LinkedHashMap<>(bundledMods());
+		if (shaderModsFor(record)) {
+			jars.putAll(shaderModJars(log));
+		}
 		try {
 			Object old = Json.object(Files.readString(record)).get("mods");
 			if (old instanceof List<?> l) {
@@ -500,6 +573,7 @@ final class Install {
 	 */
 	private static void gameDir(Path dir, Path pack, String launcher, Consumer<String> log) throws IOException {
 		Path record = dir.resolve(RECORD);
+		boolean shaders = shaderModsFor(record);
 		List<String> jars = mods(dir.resolve("mods"), record, log);
 		if (pack != null) {
 			pack(pack, dir.resolve("resourcepacks"), log);
@@ -519,6 +593,7 @@ final class Install {
 		r.put("installed", Instant.now().toString());
 		r.put("launcher", launcher);
 		r.put("mods", jars);
+		r.put("shaderMods", shaders);
 		if (pack != null) {
 			r.put("pack", PACK);
 		}

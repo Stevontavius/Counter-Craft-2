@@ -79,8 +79,8 @@ public final class GunHud {
 			vanilla.extractRenderState(g, delta);
 		});
 		HudElementRegistry.addLast(CounterCraft.id("ammo"), (g, delta) -> ammo(g));
-		HudElementRegistry.addLast(CounterCraft.id("zeus_water"), (g, delta) -> zeusWater(g));
-		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(GunHud::zeusWaterTick);
+		HudElementRegistry.addLast(CounterCraft.id("zeus_water"), (g, delta) -> waterWarning(g));
+		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(GunHud::waterWarningTick);
 		HudElementRegistry.addLast(CounterCraft.id("flash"), (g, delta) -> {
 			float a = flashAlpha();
 			if (a > 0.004f) {
@@ -90,7 +90,18 @@ public final class GunHud {
 		CounterCraft.LOG.debug("[countercraft] HUD hooks registered");
 	}
 
-	/** CS2-style weapon panel, bottom right: magazine / reserve (big), mode, weapon name. */
+	/** The vitals' sizes (VitalsHud, CS2 panorama px at 1080p): icon box, number size, margin; the reserve and mode smaller. */
+	private static final float AMMO_ICON = 40f;
+	private static final float AMMO_TEXT = 28f;
+	private static final float AMMO_SMALL = 20f;
+	private static final float AMMO_MARGIN = 24f;
+
+	/**
+	 * The ammo, in the vitals' style (VitalsHud's health, armor and hunger, bottom left): bottom right on the same row, a
+	 * cartridge icon (a Minecraft HUD sprite like the heart's) and the magazine, the reserve after it smaller and grey,
+	 * the magazine red when it's empty; the Zeus's charge in their place; a reload, burst mode or a detached silencer
+	 * above, small. (The weapon's name is the weapon panel's.)
+	 */
 	private static void ammo(GuiGraphicsExtractor g) {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc.player == null) {
@@ -100,11 +111,6 @@ public final class GunHud {
 		if (!(stack.getItem() instanceof CsWeapon)) {
 			return;
 		}
-		Font font = mc.font;
-		int right = g.guiWidth() - 8;
-		int bottom = g.guiHeight() - 8;
-		String name = stack.getHoverName().getString();
-		g.text(font, name, right - font.width(name), bottom - font.lineHeight, 0xFFBFBFBF, true);
 		GunSpec spec = GunClient.held(mc.player);
 		if (spec == null) {
 			return;
@@ -119,45 +125,58 @@ public final class GunHud {
 				: "detachable".equals(spec.silencer()) && stack.getOrDefault(ModComponents.SILENCER_OFF, false) ? "NO SILENCER" : "";
 		String big = spec.exhaustible() ? (ammo > 0 ? "READY" : "CHARGING") : String.valueOf(ammo);
 		String small = spec.exhaustible() ? "" : " / " + reserve;
-		var pose = g.pose();
-		pose.pushMatrix();
-		float k = 2f;
-		int wBig = font.width(big);
-		int wSmall = font.width(small);
-		int y = bottom - font.lineHeight - 6 - (int) (font.lineHeight * k);
-		pose.translate(right - wSmall - wBig * k, y);
-		pose.scale(k, k);
-		g.text(font, big, 0, 0, ammo == 0 && !spec.exhaustible() ? 0xFFFF5555 : 0xFFFFFFFF, true);
-		pose.popMatrix();
-		g.text(font, small, right - wSmall, y + (int) (font.lineHeight * k) - font.lineHeight, 0xFFBFBFBF, true);
+		int h = g.guiHeight();
+		float k = dev.countercraft.client.loadout.CsUi.k(h);
+		float icon = AMMO_ICON * k;
+		float right = g.guiWidth() - AMMO_MARGIN * k;
+		float y = h - AMMO_MARGIN * k - icon;
+		float textY = y + (icon - AMMO_TEXT * k * 0.8f) / 2;
+		// the reserve sits on the magazine's baseline
+		float smallY = textY + (AMMO_TEXT - AMMO_SMALL) * k * 0.8f;
+		float wBig = dev.countercraft.client.loadout.CsUi.textWidth(big, AMMO_TEXT, h);
+		float wSmall = small.isEmpty() ? 0 : dev.countercraft.client.loadout.CsUi.textWidth(small, AMMO_SMALL, h);
+		float x = right - wSmall - wBig - 10 * k - icon;
+		dev.countercraft.client.hud.VitalsHud.sprite(g, CounterCraft.id("hud/ammo"), x, y, icon);
+		x += icon + 10 * k;
+		boolean empty = ammo == 0 && !spec.exhaustible();
+		dev.countercraft.client.loadout.CsUi.text(g, big, x, textY, AMMO_TEXT, h, empty ? 0xFFFF5050 : 0xFFFFFFFF, -1);
+		if (!small.isEmpty()) {
+			dev.countercraft.client.loadout.CsUi.text(g, small, x + wBig, smallY, AMMO_SMALL, h, 0xFFBFBFBF, -1);
+		}
 		if (!mode.isEmpty()) {
-			g.text(font, mode, right - font.width(mode), y - font.lineHeight - 2, 0xFFFFD25A, true);
+			dev.countercraft.client.loadout.CsUi.text(g, mode, right, y - AMMO_SMALL * k * 0.9f, AMMO_SMALL, h, 0xFFFFD25A, 1);
 		}
 	}
 
-	/** The warning, between the warning triangles of the GPU Player Rendering warning (bold ⚠). */
-	private static final net.minecraft.network.chat.Component ZEUS_WATER = net.minecraft.network.chat.Component.empty()
-			.append(net.minecraft.network.chat.Component.literal("⚠").withStyle(net.minecraft.ChatFormatting.BOLD))
-			.append("  WARNING: YOU ARE IN A BODY OF WATER WITH A ZEUS EQUIPPED  ")
-			.append(net.minecraft.network.chat.Component.literal("⚠").withStyle(net.minecraft.ChatFormatting.BOLD));
+	/** The water warnings, each between the warning triangles of the GPU Player Rendering warning (⚠). */
+	private static final String ZEUS_WATER = "WARNING: YOU ARE IN A BODY OF WATER WITH A ZEUS EQUIPPED";
+	private static final String C4_WATER = "PLANTING THE BOMB IN WATER GUARANTEES DEATH";
+	private static final String WARN = "⚠";
 	/** The warning's flash: on 0.45 s, off 0.25 s; an alarm beep as each flash comes on. */
 	private static final long ZEUS_CYCLE_MS = 700;
 	private static final long ZEUS_ON_MS = 450;
-	/** When the warning came on (-1: it's off), and the beeps played since. */
+	/** The warning showing, when it came on (-1: it's off), and the beeps played since. */
+	private static String warning = ZEUS_WATER;
 	private static long zeusSince = -1;
 	private static long zeusBeeps;
 
 	/**
-	 * Holding the Zeus while in water: one shot shocks the water around (WaterShock), you with it, and the Zeus always
-	 * kills a player. Each client tick: the warning on or off, and its alarm, a two-tone beep with each flash (it plays
-	 * even with the HUD hidden).
+	 * In water with the Zeus (one shot shocks the water around (WaterShock), you with it, and the Zeus always kills a
+	 * player) or the C4 (planted there, it shorts out and goes off within seconds: PlantedC4.shortCircuit). Each client
+	 * tick: the warning on or off, and its alarm, a two-tone beep with each flash (it plays even with the HUD hidden).
 	 */
-	static void zeusWaterTick(Minecraft mc) {
-		GunSpec spec = mc.player == null || !mc.player.isInWater() ? null : GunClient.held(mc.player);
-		if (spec == null || !spec.taser()) {
+	static void waterWarningTick(Minecraft mc) {
+		String which = null;
+		if (mc.player != null && mc.player.isInWater()) {
+			GunSpec spec = GunClient.held(mc.player);
+			which = spec != null && spec.taser() ? ZEUS_WATER
+					: GunClient.heldWeapon(mc.player) instanceof dev.countercraft.gun.C4Item ? C4_WATER : null;
+		}
+		if (which == null) {
 			zeusSince = -1;
 			return;
 		}
+		warning = which;
 		long now = System.currentTimeMillis();
 		if (zeusSince < 0) {
 			zeusSince = now;
@@ -171,19 +190,24 @@ public final class GunHud {
 		}
 	}
 
-	/** The warning: flashing red text across the top of the screen. */
-	private static void zeusWater(GuiGraphicsExtractor g) {
+	/** The warning: flashing red text across the top of the screen (the triangles plain, without the text's shadow). */
+	private static void waterWarning(GuiGraphicsExtractor g) {
 		if (zeusSince < 0 || (System.currentTimeMillis() - zeusSince) % ZEUS_CYCLE_MS >= ZEUS_ON_MS) {
 			return;
 		}
 		Font font = Minecraft.getInstance().font;
-		int w = font.width(ZEUS_WATER);
+		String text = "  " + warning + "  ";
+		int tri = font.width(WARN);
+		int mid = font.width(text);
+		int w = tri * 2 + mid;
 		float k = Math.min(1.5f, (g.guiWidth() - 16f) / w);
 		var pose = g.pose();
 		pose.pushMatrix();
 		pose.translate((g.guiWidth() - w * k) / 2f, g.guiHeight() / 4f);
 		pose.scale(k, k);
-		g.text(font, ZEUS_WATER, 0, 0, 0xFFFF2A2A, true);
+		g.text(font, WARN, 0, 0, 0xFFFF2A2A, false);
+		g.text(font, text, tri, 0, 0xFFFF2A2A, true);
+		g.text(font, WARN, tri + mid, 0, 0xFFFF2A2A, false);
 		pose.popMatrix();
 	}
 

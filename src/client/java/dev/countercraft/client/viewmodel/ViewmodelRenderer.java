@@ -112,7 +112,7 @@ public final class ViewmodelRenderer {
 			skin(part, pose);
 			float[] pos = sPos.clone(); // several grenades can share an asset in one frame
 			float[] nrm = sNrm.clone();
-			collector.submitCustomGeometry(poseStack, RenderTypes.entityCutout(part.texture()),
+			collector.submitCustomGeometry(poseStack, dev.countercraft.client.gpu.MeshTypes.cutout(part.texture()),
 					(p, vc) -> FastMesh.emit(part.indices(), part.uv(), pos, nrm, part.vertexCount(), null, p, vc, light, OverlayTexture.NO_OVERLAY));
 		}
 	}
@@ -213,7 +213,41 @@ public final class ViewmodelRenderer {
 		}
 	}
 
-	private void submitPart(ViewmodelAsset.Part part, float[] pose, PoseStack poseStack, SubmitNodeCollector collector, int light) {
+	/** The C4's screen at each row of its digit sheet ({@link dev.countercraft.client.GunClient#c4ScreenRow}). */
+	private static final java.util.Map<ViewmodelAsset.Part, ViewmodelAsset.Part[]> C4_SCREEN = new java.util.WeakHashMap<>();
+	/** The sheet's row height (64 of 1024 px). */
+	private static final float DIGIT_ROW = 0.0625f;
+
+	/** The C4's screen part showing its row: the screen quad's texture coordinates moved down the sheet (the bezel's stay). */
+	private static ViewmodelAsset.Part c4Screen(ViewmodelAsset.Part part) {
+		int row = dev.countercraft.client.GunClient.c4ScreenRow();
+		if (row <= 0) {
+			return part;
+		}
+		ViewmodelAsset.Part[] rows = C4_SCREEN.computeIfAbsent(part, p -> new ViewmodelAsset.Part[9]);
+		if (rows[row] == null) {
+			float[] uv = part.uv().clone();
+			// the sheet's first row is at its top: down the image, whichever way the converter turned v
+			boolean down = true;
+			for (int i = 0; i < uv.length; i += 2) {
+				if (uv[i] > 0.005f && uv[i + 1] > 0.5f) {
+					down = false;
+				}
+			}
+			for (int i = 0; i < uv.length; i += 2) {
+				if (uv[i] > 0.005f) { // (the screen quad; the bezel's corners sit at u 0)
+					uv[i + 1] += (down ? 1 : -1) * row * DIGIT_ROW;
+				}
+			}
+			rows[row] = new ViewmodelAsset.Part(part.texture(), part.vertexCount(), part.pos().clone(), part.nrm(), uv, part.joints(), part.weights(),
+					part.indices());
+		}
+		return rows[row];
+	}
+
+	private void submitPart(ViewmodelAsset.Part given, float[] pose, PoseStack poseStack, SubmitNodeCollector collector, int light) {
+		// the C4's screen: the code being typed as it's planted
+		ViewmodelAsset.Part part = given.texture().getPath().endsWith("_digits.png") ? c4Screen(given) : given;
 		if (gpuBlock != null && !part.texture().getPath().contains("chargemeter")) {
 			Identifier[] m = maps(current, part);
 			dev.countercraft.client.gpu.GpuAgents.draw(part.pos(), part.nrm(), part.uv(), part.joints(), part.weights(), part.vertexCount(),
@@ -237,7 +271,7 @@ public final class ViewmodelRenderer {
 		}
 		int[] idx = adsNow > 0.5f && current != null && current.lens != null && !ViewmodelAsset.isArms(part)
 				? lensCull(part, pos, pose, poseStack.last().pose(), current.lens) : part.indices();
-		collector.submitCustomGeometry(poseStack, RenderTypes.entityCutout(part.texture()),
+		collector.submitCustomGeometry(poseStack, dev.countercraft.client.gpu.MeshTypes.cutout(part.texture()),
 				(p, vc) -> FastMesh.emit(idx, part.uv(), pos, nrm, part.vertexCount(), null, p, vc, light, OverlayTexture.NO_OVERLAY));
 	}
 

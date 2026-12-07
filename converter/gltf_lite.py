@@ -41,6 +41,16 @@ class Glb:
     def node_name(self, i):
         return self.j["nodes"][i].get("name", str(i))
 
+    def skeletons(self):
+        """{name (ak47, viewmodel, worldmodel): root node} of the skeletons in an exported animation clip, in node order.
+        Each is a root with a `<its name>.empty_mesh_reference` node beside it; Source 2 Viewer 20 names it by its path
+        (animation/skeletons/weapons/ak47.vnmskel), 21 by its name alone (ak47), which a bone can share (the molotov's
+        "molotov" bone): only a root counts."""
+        names = [self.node_name(i) for i in range(len(self.j["nodes"]))]
+        refs = {n[:-len(".empty_mesh_reference")] for n in names if n.endswith(".empty_mesh_reference")}
+        parents = self.parents()
+        return {n.split("/")[-1].removesuffix(".vnmskel"): i for i, n in enumerate(names) if n in refs and parents[i] < 0}
+
     def parents(self):
         p = [-1] * len(self.j["nodes"])
         for i, nd in enumerate(self.j["nodes"]):

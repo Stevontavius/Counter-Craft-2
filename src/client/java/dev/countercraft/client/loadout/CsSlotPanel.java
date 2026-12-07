@@ -7,12 +7,12 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
  * The CS slot column beside the inventory (survival and creative): a vanilla-style panel with 8 slot frames and a faint
- * CS2 icon in each empty slot (primary, pistol, knife, grenades, Zeus). Drawn after the container background, before
+ * CS2 icon in each empty slot (primary, pistol, grenades, Zeus, C4). Drawn after the container background, before
  * the items. The knife slot is darker: it's set by the loadout and can't be moved.
  */
 public final class CsSlotPanel {
 	private static final String[] HINTS = {"weapon_ak47", "weapon_deagle", "knife", "weapon_hegrenade", "weapon_flashbang", "weapon_smokegrenade",
-			"weapon_molotov", "weapon_taser"};
+			"weapon_molotov", "weapon_taser", "weapon_c4"};
 
 	private CsSlotPanel() {
 	}

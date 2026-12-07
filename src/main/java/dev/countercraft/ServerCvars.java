@@ -31,6 +31,10 @@ import net.minecraft.world.level.storage.LevelResource;
  * buys for free.</li>
  * <li>{@code sv_maxvelocity}: the speed cap of players and grenades (units/s, CS2 default 3500, up to 10000).</li>
  * <li>{@code sv_airaccelerate}: air control, CS2's 12 by default, up to 2000 (surf servers run 100 and more).</li>
+ * <li>{@code sv_gravity} / {@code sv_jump_impulse}: players' gravity (units/s^2, 1096, up to 4000) and the speed a
+ * jump leaves the ground with (units/s, 343.07, up to 2000): a snappier arc than CS2's by default, 1.33 blocks up and
+ * down in 0.62 s ({@link dev.countercraft.movement.CsMove#PLAYER_GRAVITY}); 800 and 301.99338 are CS2's (1.41 blocks over 0.8 s).
+ * Fall damage stays CS2's for a given height. Grenades, dropped weapons and ragdolls keep CS2's gravity.</li>
  * <li>{@code sv_staminamax}, {@code sv_staminajumpcost}, {@code sv_staminalandcost}: CS2's stamina, the weaker jump
  * right after a jump or a landing and the slow-down on landing (CS2 defaults 80, 0.08, 0.05; costs of 0 turn it off, as bhop servers do; see
  * {@link dev.countercraft.movement.CsMove#stamina}).</li>
@@ -42,9 +46,13 @@ import net.minecraft.world.level.storage.LevelResource;
  * (2.5 / 1.5; players always take CS2's own).</li>
  * <li>{@code sv_teamflash}: how hard a teammate's flashbang flashes you, 0-1 (0.5; 1 as CS2). Your own always fully.</li>
  * <li>{@code sv_wartime_discount}: % off grenades while a raid is on where you stand (25; 0 off).</li>
+ * <li>{@code sv_antigrief}: Counter-Craft's anti-grief (1): a player who zeuses another player in the water is kicked
+ * (not banned) and the other takes no damage. Never in singleplayer, for the host or operators.</li>
+ * <li>{@code sv_c4_crater}: a C4 going off in survival or hardcore blows a crater (1; 0: the ground is left).</li>
  * </ul>
  * Every cvar also takes {@code reset} (back to its CS2 default). Most take whole numbers; the stamina ones decimals too.
- * {@code /bypass_limits true} lifts the maximum of the movement cvars (sv_maxvelocity, sv_airaccelerate, the stamina ones;
+ * {@code /bypass_limits true} lifts the maximum of the movement cvars (sv_maxvelocity, sv_airaccelerate, sv_gravity,
+ * sv_jump_impulse, the stamina ones;
  * their minimum stays), saved per world like them; {@code false} brings any value past a limit back to it.
  */
 public final class ServerCvars {
@@ -69,6 +77,8 @@ public final class ServerCvars {
 		add("sv_sellback_enabled", 1, 0, 1); // CS2's refunds (casual / competitive: 1)
 		movement("sv_maxvelocity", 3500, 0, 10000, false);
 		movement("sv_airaccelerate", 12, 0, 2000, false); // air control (surfing); CS2's default 12
+		movement("sv_gravity", dev.countercraft.movement.CsMove.PLAYER_GRAVITY, 0, 4000, false); // players' gravity (u/s^2)
+		movement("sv_jump_impulse", dev.countercraft.movement.CsMove.PLAYER_JUMP_IMPULSE, 0, 2000, true); // a jump's takeoff (u/s)
 		movement("sv_staminamax", 80, 0, 100, true);
 		movement("sv_staminajumpcost", 0.08, 0, 1, true);
 		movement("sv_staminalandcost", 0.05, 0, 1, true);
@@ -81,7 +91,14 @@ public final class ServerCvars {
 		decimal("sv_inferno_mob_damage", 1.5, 0, 10); // molotov / incendiary fire damage to mobs, x CS2's
 		decimal("sv_teamflash", 0.5, 0, 1); // how hard a teammate's flashbang flashes you (1: as CS2; your own: always 1)
 		add("sv_wartime_discount", 25, 0, 100); // % off grenades while a raid is on where you stand (0: off)
+		add("sv_antigrief", 1, 0, 1); // zeusing a player in the water kicks the attacker; the victim takes nothing (0: off)
+		add("sv_c4_crater", 1, 0, 1); // a survival C4 blows a crater (0: the ground is left as it is)
 	}
+
+	/** The cvar file's version (2 and 3: the jump's new defaults; see load). */
+	private static final int CVARS_VERSION = 3;
+	/** Version 2's sv_jump_impulse default (1.25 blocks), raised in 3. */
+	private static final double JUMP_IMPULSE_V2 = 332.94;
 
 	/** Mirrors of the values the hot paths read. */
 	public static volatile int infiniteAmmo = 0;
@@ -137,6 +154,8 @@ public final class ServerCvars {
 		infiniteAmmo = get("sv_infinite_ammo");
 		dev.countercraft.movement.CsMove.maxVelocity = get("sv_maxvelocity");
 		dev.countercraft.movement.CsMove.airAccelerate = get("sv_airaccelerate");
+		dev.countercraft.movement.CsMove.gravity = get("sv_gravity");
+		dev.countercraft.movement.CsMove.jumpImpulse = value("sv_jump_impulse");
 		dev.countercraft.movement.CsMove.stamina(value("sv_staminamax"), value("sv_staminajumpcost"), value("sv_staminalandcost"));
 		dev.countercraft.movement.CsMove.autoBhop = get("sv_autobunnyhopping") != 0;
 		dev.countercraft.movement.CsMove.enableBhop = get("sv_enablebunnyhopping") != 0;
@@ -155,10 +174,19 @@ public final class ServerCvars {
 		try (Reader r = Files.newBufferedReader(file)) {
 			p.load(r);
 			bypass = Boolean.parseBoolean(p.getProperty("bypass_limits", "false").trim()); // first: the values may be past the limits
+			// (files saved every cvar, the jump's at the then-default values, CS2's before version 2 and 332.94 in it: those
+			// take the new defaults)
+			int version = Integer.parseInt(p.getProperty("cvars_version", "1").trim());
 			for (Cvar c : CVARS.values()) {
 				String v = p.getProperty(c.name());
 				if (v != null) {
-					set(c.name(), Double.parseDouble(v.trim()));
+					double d = Double.parseDouble(v.trim());
+					if (version < 2 && (c.name().equals("sv_gravity") && d == dev.countercraft.movement.CsMove.GRAVITY
+							|| c.name().equals("sv_jump_impulse") && d == dev.countercraft.movement.CsMove.JUMP_IMPULSE)
+							|| version < 3 && c.name().equals("sv_jump_impulse") && d == JUMP_IMPULSE_V2) {
+						continue;
+					}
+					set(c.name(), d);
 				}
 			}
 		} catch (IOException | NumberFormatException e) {
@@ -179,6 +207,7 @@ public final class ServerCvars {
 			return;
 		}
 		Properties p = new Properties();
+		p.setProperty("cvars_version", Integer.toString(CVARS_VERSION));
 		p.setProperty("bypass_limits", Boolean.toString(bypass));
 		for (Cvar c : CVARS.values()) {
 			p.setProperty(c.name(), c.show(value(c.name())));
@@ -199,7 +228,7 @@ public final class ServerCvars {
 		if (ServerPlayNetworking.canSend(player, CvarsPayload.TYPE)) {
 			ServerPlayNetworking.send(player, new CvarsPayload(infiniteAmmo, get("sv_maxvelocity"), get("sv_airaccelerate"),
 					(float) value("sv_staminamax"), (float) value("sv_staminajumpcost"), (float) value("sv_staminalandcost"),
-					get("sv_autobunnyhopping") != 0, get("sv_enablebunnyhopping") != 0));
+					get("sv_autobunnyhopping") != 0, get("sv_enablebunnyhopping") != 0, get("sv_gravity"), (float) value("sv_jump_impulse")));
 		}
 	}
 
@@ -231,7 +260,7 @@ public final class ServerCvars {
 					save();
 					broadcast(ctx.getSource().getServer());
 					ctx.getSource().sendSuccess(() -> Component.literal("bypass_limits " + bypass + (bypass
-							? ": sv_airaccelerate, sv_maxvelocity and the stamina cvars go past their limits"
+							? ": sv_airaccelerate, sv_maxvelocity, sv_gravity, sv_jump_impulse and the stamina cvars go past their limits"
 							: ": movement cvars back within their limits")), true);
 					return bypass ? 1 : 0;
 				})));

@@ -63,11 +63,17 @@ def clip_dir(gid, w):
     return f"{cat}/{cat}_{gid}"
 
 
+def weapon(root, name):
+    """Weapon `name` (weapon_ak47) with its _base chain merged in: CS2's weapons.vdata keys each weapon by its name since
+    its 2026-11 update, by `<name>_prefab` (with numbered items naming theirs) before."""
+    return kv3.resolve(root, name if name in root else name + "_prefab")
+
+
 def load():
     root = kv3.loads(open(VDATA, encoding="utf-8").read())
     out = []
     for gid in ORDER:
-        w = kv3.resolve(root, f"weapon_{gid}_prefab")
+        w = weapon(root, f"weapon_{gid}")
         snd = w.get("m_aShootSounds", {})
         silencer = {"WEAPONSILENCER_NONE": "none", "WEAPONSILENCER_DETACHABLE": "detachable",
                     "WEAPONSILENCER_INTEGRATED": "integrated"}.get(w.get("m_eSilencerType"), "none")
@@ -186,8 +192,8 @@ def throw_anims(folder):
 def load_extra():
     """Knives and grenades: ids, names, prices, and the converter's asset config."""
     root = kv3.loads(open(VDATA, encoding="utf-8").read())
-    by_name = {}
-    for k, v in root.items():
+    by_name = {k: weapon(root, k) for k, v in root.items() if isinstance(v, dict) and k.startswith("weapon_")}
+    for k, v in root.items():  # (before CS2's 2026-11 update: numbered items, each naming its weapon)
         if isinstance(v, dict) and k.isdigit():
             w = kv3.resolve(root, k)
             if w.get("m_szName"):
@@ -204,7 +210,7 @@ def load_extra():
                                  "soundEvents": KNIFE_SOUNDS}})
     grenades = []
     for gid, name, folder in GRENADES:
-        w = kv3.resolve(root, f"weapon_{gid}_prefab")
+        w = weapon(root, f"weapon_{gid}")
         snd = GRENADE_SOUNDS[gid]
         grenades.append({"id": gid, "name": name, "kind": "grenade", "price": w.get("m_nPrice", 0),
                          "deploy": w.get("m_flDeployDuration", 1.0), "throwAnim": throw_anims(folder),
@@ -287,7 +293,7 @@ def load_cached():
     if not _cache:
         root = kv3.loads(open(VDATA, encoding="utf-8").read())
         for gid in CAMERA_CURVES.values():
-            w = kv3.resolve(root, f"weapon_{gid}_prefab")
+            w = weapon(root, f"weapon_{gid}")
             _cache.append({"id": gid, "recoilParams": {"magnitude": pair(w["m_flRecoilMagnitude"])}})
     return _cache
 
@@ -297,28 +303,29 @@ def shell_reload(folder):
     the WPN_RELOAD_ADD_AMMO event), outro. Seconds; None if convert.py hasn't dumped the clip yet."""
     name = folder.split("/")[-1]
     path = next((p for p in sorted(glob.glob(os.path.join(DUMPS, f"{name}__reload_*.clip.txt")))
-                 if "empty" not in p and "lgcy" not in p), None)
+                 if "empty" not in p and "lgcy" not in p and "silent" not in p), None)
     if not path:
         return None
     t = open(path, encoding="utf-8").read()
     dur = float(re.search(r"^	m_flDuration = ([\d.e-]+)", t, re.M).group(1))
     sync = {m.group(1): (float(m.group(2)), float(m.group(3))) for m in re.finditer(
         r'm_ID = "(WPN_RELOAD_\w+)"\s*m_startTime =\s*\{\s*m_flValue = ([\d.e-]+)\s*\}\s*m_duration =\s*\{\s*m_flValue = ([\d.e-]+)', t)}
-    add = None
-    for ev in t.split("_class = ")[1:]:
-        if 'm_ID = "WPN_RELOAD_ADD_AMMO"' in ev:
-            add = float(re.search(r"m_flStartTime =\s*\{\s*m_flValue = ([\d.e-]+)", ev).group(1))
-    if not {"WPN_RELOAD_INTRO", "WPN_RELOAD_LOOP", "WPN_RELOAD_OUTRO"} <= sync.keys() or add is None:
+    adds = [float(re.search(r"m_flStartTime =\s*\{\s*m_flValue = ([\d.e-]+)", ev).group(1))
+            for ev in t.split("_class = ")[1:] if 'm_ID = "WPN_RELOAD_ADD_AMMO"' in ev]
+    if not {"WPN_RELOAD_INTRO", "WPN_RELOAD_LOOP", "WPN_RELOAD_OUTRO"} <= sync.keys() or not adds:
         return None
     loop0, loop = sync["WPN_RELOAD_LOOP"]
+    # the loop's own shell (since CS2's 2026-11 update the XM1014's clip repeats the loop for 3, 2 and 1 shells, each
+    # with its add: the last one was taken)
+    add = min((a for a in adds if a >= loop0), default=adds[0])
     return {"clip": os.path.basename(path).split("__")[1].replace(".clip.txt", ""), "duration": round(dur, 4),
             "intro": round(loop0 * dur, 4), "loop": round(loop * dur, 4), "add": round((add - loop0) * dur, 4),
             "outro": round(sync["WPN_RELOAD_OUTRO"][1] * dur, 4)}
 
 
 # the clips anim_times reads, as convert.ROLE_RULES picks them: (dump name prefixes, disqualifying substrings)
-RELOAD_CLIP = (("reload_",), ("empty", "reload2", "lgcy"))
-RELOAD_EMPTY_CLIP = (("reload_empty_", "empty_reload_"), ("reload2",))
+RELOAD_CLIP = (("reload_",), ("empty", "reload2", "lgcy", "silent"))
+RELOAD_EMPTY_CLIP = (("reload_empty_", "empty_reload_"), ("reload2", "silent"))
 SILENCER_CLIPS = ((("silencer_attach_",), ()), (("silencer_detach_",), ()))
 
 
@@ -372,7 +379,7 @@ def _patch_anim_times(table, cs2):
     files = cosmetics.listing(cs2)
     os.makedirs(DUMPS, exist_ok=True)
     for g in table["weapons"]:
-        folder = clip_dir(g["id"], kv3.resolve(root, f"weapon_{g['id']}_prefab"))
+        folder = clip_dir(g["id"], weapon(root, f"weapon_{g['id']}"))
         prefix = f"animation/anims/viewmodel/{folder}/"
         name = folder.split("/")[-1]
         clips = sorted(f[len(prefix):-len(".vnmclip_c")] for f in files
@@ -386,7 +393,17 @@ def _patch_anim_times(table, cs2):
         anim_times(g, folder)
 
 
-CHANGED = {2: _patch_anim_times}
+def _patch_flash_scales(table, cs2):
+    """3: flash sizes a control point sets (the pistols': CP 3 in first person, 0.25), not the 1.0 they fell back to."""
+    for name, f in table.get("flashes", {}).items():
+        if not f or "radiusScale" not in f:
+            continue
+        s = muzzle.summary("particles/unified_weapon_fx/" + name + ".vpcf")
+        if "radiusScale" in s:
+            f["radiusScale"] = s["radiusScale"]
+
+
+CHANGED = {2: _patch_anim_times, 3: _patch_flash_scales}
 
 
 def patch(out, since, cs2):

@@ -1,0 +1,317 @@
+[
+ {
+  "name": "Ground Rebel  | Elite Crew",
+  "model": "tm_leet_variantg",
+  "voice": "leet"
+ },
+ {
+  "name": "Osiris | Elite Crew",
+  "model": "tm_leet_varianth",
+  "voice": "leet"
+ },
+ {
+  "name": "Prof. Shahmat | Elite Crew",
+  "model": "tm_leet_varianti",
+  "voice": "leet"
+ },
+ {
+  "name": "The Elite Mr. Muhlik | Elite Crew",
+  "model": "tm_leet_variantf",
+  "voice": "leet_epic"
+ },
+ {
+  "name": "Jungle Rebel | Elite Crew",
+  "model": "tm_leet_variantj",
+  "voice": "leet"
+ },
+ {
+  "name": "Soldier | Phoenix",
+  "model": "tm_phoenix_varianth",
+  "voice": "phoenix"
+ },
+ {
+  "name": "Enforcer | Phoenix",
+  "model": "tm_phoenix_variantf",
+  "voice": "phoenix"
+ },
+ {
+  "name": "Slingshot | Phoenix",
+  "model": "tm_phoenix_variantg",
+  "voice": "phoenix"
+ },
+ {
+  "name": "Street Soldier | Phoenix",
+  "model": "tm_phoenix_varianti",
+  "voice": "phoenix"
+ },
+ {
+  "name": "Operator | FBI SWAT",
+  "model": "ctm_fbi_variantf",
+  "voice": "fbihrt"
+ },
+ {
+  "name": "Markus Delrow | FBI HRT",
+  "model": "ctm_fbi_variantg",
+  "voice": "fbihrt"
+ },
+ {
+  "name": "Michael Syfers  | FBI Sniper",
+  "model": "ctm_fbi_varianth",
+  "voice": "fbihrt"
+ },
+ {
+  "name": "Special Agent Ava | FBI",
+  "model": "ctm_fbi_variantb",
+  "voice": "fbihrt_epic"
+ },
+ {
+  "name": "3rd Commando Company | KSK",
+  "model": "ctm_st6_variantk",
+  "voice": "gsg9"
+ },
+ {
+  "name": "Seal Team 6 Soldier | NSWC SEAL",
+  "model": "ctm_st6_variante",
+  "voice": "seal"
+ },
+ {
+  "name": "Buckshot | NSWC SEAL",
+  "model": "ctm_st6_variantg",
+  "voice": "seal"
+ },
+ {
+  "name": "'Two Times' McCoy | USAF TACP",
+  "model": "ctm_st6_variantm",
+  "voice": "seal"
+ },
+ {
+  "name": "Lt. Commander Ricksaw | NSWC SEAL",
+  "model": "ctm_st6_varianti",
+  "voice": "seal_epic"
+ },
+ {
+  "name": "'Blueberries' Buckshot | NSWC SEAL",
+  "model": "ctm_st6_variantj",
+  "voice": "seal"
+ },
+ {
+  "name": "'Two Times' McCoy | TACP Cavalry",
+  "model": "ctm_st6_variantl",
+  "voice": "seal"
+ },
+ {
+  "name": "Primeiro Tenente | Brazilian 1st Battalion",
+  "model": "ctm_st6_variantn",
+  "voice": "seal"
+ },
+ {
+  "name": "Dragomir | Sabre",
+  "model": "tm_balkan_variantf",
+  "voice": "balkan"
+ },
+ {
+  "name": "Maximus | Sabre",
+  "model": "tm_balkan_varianti",
+  "voice": "balkan"
+ },
+ {
+  "name": "Rezan The Ready | Sabre",
+  "model": "tm_balkan_variantg",
+  "voice": "balkan"
+ },
+ {
+  "name": "Blackwolf | Sabre",
+  "model": "tm_balkan_variantj",
+  "voice": "balkan"
+ },
+ {
+  "name": "'The Doctor' Romanov | Sabre",
+  "model": "tm_balkan_varianth",
+  "voice": "balkan_epic"
+ },
+ {
+  "name": "Rezan the Redshirt | Sabre",
+  "model": "tm_balkan_variantk",
+  "voice": "balkan"
+ },
+ {
+  "name": "Dragomir | Sabre Footsoldier",
+  "model": "tm_balkan_variantl",
+  "voice": "balkan"
+ },
+ {
+  "name": "B Squadron Officer | SAS",
+  "model": "ctm_sas_variantf",
+  "voice": "sas"
+ },
+ {
+  "name": "D Squadron Officer | NZSAS",
+  "model": "ctm_sas_variantg",
+  "voice": "sas"
+ },
+ {
+  "name": "Cmdr. Mae 'Dead Cold' Jamison | SWAT",
+  "model": "ctm_swat_variante",
+  "voice": "swat_epic"
+ },
+ {
+  "name": "1st Lieutenant Farlow | SWAT",
+  "model": "ctm_swat_variantf",
+  "voice": "swat_fem"
+ },
+ {
+  "name": "John 'Van Healen' Kask | SWAT",
+  "model": "ctm_swat_variantg",
+  "voice": "swat"
+ },
+ {
+  "name": "Bio-Haz Specialist | SWAT",
+  "model": "ctm_swat_varianth",
+  "voice": "swat"
+ },
+ {
+  "name": "Sergeant Bombson | SWAT",
+  "model": "ctm_swat_varianti",
+  "voice": "swat"
+ },
+ {
+  "name": "Chem-Haz Specialist | SWAT",
+  "model": "ctm_swat_variantj",
+  "voice": "swat"
+ },
+ {
+  "name": "Lieutenant 'Tree Hugger' Farlow | SWAT",
+  "model": "ctm_swat_variantk",
+  "voice": "swat_fem"
+ },
+ {
+  "name": "Sir Bloody Miami Darryl | The Professionals",
+  "model": "tm_professional_varf",
+  "voice": "professional_epic"
+ },
+ {
+  "name": "Sir Bloody Silent Darryl | The Professionals",
+  "model": "tm_professional_varf1",
+  "voice": "professional_epic"
+ },
+ {
+  "name": "Sir Bloody Skullhead Darryl | The Professionals",
+  "model": "tm_professional_varf2",
+  "voice": "professional_epic"
+ },
+ {
+  "name": "Sir Bloody Darryl Royale | The Professionals",
+  "model": "tm_professional_varf3",
+  "voice": "professional_epic"
+ },
+ {
+  "name": "Sir Bloody Loudmouth Darryl | The Professionals",
+  "model": "tm_professional_varf4",
+  "voice": "professional_epic"
+ },
+ {
+  "name": "Safecracker Voltzmann | The Professionals",
+  "model": "tm_professional_varg",
+  "voice": "professional_fem"
+ },
+ {
+  "name": "Little Kev | The Professionals",
+  "model": "tm_professional_varh",
+  "voice": "professional"
+ },
+ {
+  "name": "Number K | The Professionals",
+  "model": "tm_professional_vari",
+  "voice": "professional"
+ },
+ {
+  "name": "Getaway Sally | The Professionals",
+  "model": "tm_professional_varj",
+  "voice": "professional_fem"
+ },
+ {
+  "name": "Bloody Darryl The Strapped | The Professionals",
+  "model": "tm_professional_varf5",
+  "voice": "professional_epic"
+ },
+ {
+  "name": "Sous-Lieutenant Medic | Gendarmerie Nationale",
+  "model": "ctm_gendarmerie_varianta",
+  "voice": "gendarmerie_male"
+ },
+ {
+  "name": "Chem-Haz Capitaine | Gendarmerie Nationale",
+  "model": "ctm_gendarmerie_variantb",
+  "voice": "gendarmerie_male"
+ },
+ {
+  "name": "Chef d'Escadron Rouchard | Gendarmerie Nationale",
+  "model": "ctm_gendarmerie_variantc",
+  "voice": "gendarmerie_fem_epic"
+ },
+ {
+  "name": "Aspirant | Gendarmerie Nationale",
+  "model": "ctm_gendarmerie_variantd",
+  "voice": "gendarmerie_male"
+ },
+ {
+  "name": "Officer Jacques Beltram | Gendarmerie Nationale",
+  "model": "ctm_gendarmerie_variante",
+  "voice": "gendarmerie_male"
+ },
+ {
+  "name": "Cmdr. Davida 'Goggles' Fernandez | SEAL Frogman",
+  "model": "ctm_diver_varianta",
+  "voice": "seal_fem"
+ },
+ {
+  "name": "Cmdr. Frank 'Wet Sox' Baroud | SEAL Frogman",
+  "model": "ctm_diver_variantb",
+  "voice": "seal_diver_01"
+ },
+ {
+  "name": "Lieutenant Rex Krikey | SEAL Frogman",
+  "model": "ctm_diver_variantc",
+  "voice": "seal_diver_02"
+ },
+ {
+  "name": "Elite Trapper Solman | Guerrilla Warfare",
+  "model": "tm_jungle_raider_varianta",
+  "voice": "jungle_male"
+ },
+ {
+  "name": "Crasswater The Forgotten | Guerrilla Warfare",
+  "model": "tm_jungle_raider_variantb",
+  "voice": "jungle_male_epic"
+ },
+ {
+  "name": "Arno The Overgrown | Guerrilla Warfare",
+  "model": "tm_jungle_raider_variantc",
+  "voice": "jungle_male"
+ },
+ {
+  "name": "Col. Mangos Dabisi | Guerrilla Warfare",
+  "model": "tm_jungle_raider_variantd",
+  "voice": "jungle_male"
+ },
+ {
+  "name": "Vypa Sista of the Revolution | Guerrilla Warfare",
+  "model": "tm_jungle_raider_variante",
+  "voice": "jungle_fem_epic"
+ },
+ {
+  "name": "Trapper Aggressor | Guerrilla Warfare",
+  "model": "tm_jungle_raider_variantf",
+  "voice": "jungle_fem"
+ },
+ {
+  "name": "'Medium Rare' Crasswater | Guerrilla Warfare",
+  "model": "tm_jungle_raider_variantb2",
+  "voice": "jungle_male_epic"
+ },
+ {
+  "name": "Trapper | Guerrilla Warfare",
+  "model": "tm_jungle_raider_variantf2",
+  "voice": "jungle_fem"
+ }
+]

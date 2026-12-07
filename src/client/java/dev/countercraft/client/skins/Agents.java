@@ -66,6 +66,17 @@ public final class Agents {
 		return agents.get(id);
 	}
 
+	/** The agent wearing this model, on either team (a bot can wear the other team's), or null. */
+	public static Agent byModel(String model) {
+		load();
+		for (Agent a : agents.values()) {
+			if (a.model().equals(model)) {
+				return a;
+			}
+		}
+		return null;
+	}
+
 	/** The agent whose model (and voice) a loadout side holds, or null. */
 	public static Agent byModel(String model, String team) {
 		load();

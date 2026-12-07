@@ -30,6 +30,14 @@ abstract class MouseHandlerMixin {
 			ci.cancel();
 			return;
 		}
+		if (dy != 0 && dev.countercraft.client.movement.MovementSettings.scrollWheel == dev.countercraft.client.movement.MovementSettings.ScrollWheel.JUMP) {
+			var mc = net.minecraft.client.Minecraft.getInstance();
+			if (mc.gui.screen() == null && mc.player != null && !mc.player.isSpectator()) {
+				dev.countercraft.client.movement.CsPlayerMovement.scrollJump(); // the wheel jumps (Space still does)
+				ci.cancel();
+				return;
+			}
+		}
 		if (dev.countercraft.client.loadout.CsHotbar.scroll(dy)) {
 			ci.cancel(); // CS mode: the wheel cycles the CS slots
 		}

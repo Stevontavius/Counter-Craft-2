@@ -40,15 +40,10 @@ import org.joml.Vector4f;
  * Each draws the frame into a texture through its shader and copies it back. Any failure turns them off for the session.
  */
 public final class ShockwavePass {
-	private static final int WAVE_BYTES = 64 + 64;
+	private static final int WAVE_BYTES = 64 + 80;
 	private static final int HIT_BYTES = 16;
 	/** The wave's band where it meets the world (blocks). */
 	private static final float BAND = 1.6f;
-	/**
-	 * The grey dust it leaves where it went (per block of the line of sight through it): about 40 % over 30 blocks, 80 %
-	 * over 100. It clears as the black smoke does ({@link dev.countercraft.client.fx.C4Explosion#smokeLeft}).
-	 */
-	private static final float DUST = 0.018f;
 	private static RenderPipeline world;
 	private static RenderPipeline hit;
 	private static RenderPipeline blit;
@@ -72,15 +67,42 @@ public final class ShockwavePass {
 		return failed;
 	}
 
+	/** This frame's world projection (the smoke's pass needs it too). */
+	public static Matrix4f projectionNow() {
+		return PROJECTION;
+	}
+
 	/** renderLevel: the world's projection, each frame. */
 	public static void projection(Matrix4f projection) {
 		PROJECTION.set(projection);
 	}
 
+	/**
+	 * The nearest wave for CC2 Shaders, which draws it itself (its world pass and sky, with the pack's depth): the bomb
+	 * camera-relative and the front's radius; the strength, seconds since it went off, the band's width and 1; the dust's
+	 * density, the radius it has reached, the light here and how far the sky burns; the dust's colour (and 0); the burning
+	 * sky's colour (and 0). Null when no wave's dust is about.
+	 */
+	public static float[] packWave(Vec3 cam) {
+		ShockwaveFx.Tint tint = ShockwaveFx.waves().isEmpty() ? null : ShockwaveFx.tint(cam);
+		if (tint == null) {
+			return null;
+		}
+		ShockwaveFx.Wave w = tint.wave();
+		double front = tint.front();
+		Vec3 c = w.centre().subtract(cam);
+		float[] d = tint.dust();
+		float[] b = tint.burn();
+		return new float[] {(float) c.x, (float) c.y, (float) c.z, (float) front, (float) Math.pow(Math.max(0, 1 - front / w.heard()), 0.5),
+				(float) ((System.nanoTime() - w.start()) / 1e9), BAND, 1f, tint.density(), (float) tint.radius(), tint.light(), tint.orange(),
+				d[0], d[1], d[2], 0f, b[0], b[1], b[2], 0f};
+	}
+
 	/** renderLevel, the world drawn and the viewmodel not yet: the wave spreading through it. */
 	public static void afterLevel(CameraRenderState camera) {
 		Minecraft mc = Minecraft.getInstance();
-		if (failed || mc.level == null || ShockwaveFx.waves().isEmpty()) {
+		// (CC2 Shaders draws it itself: the pack's frame has no depth here)
+		if (failed || mc.level == null || ShockwaveFx.waves().isEmpty() || dev.countercraft.client.shaders.CcShaders.enabled()) {
 			return;
 		}
 		try {
@@ -90,12 +112,13 @@ public final class ShockwavePass {
 			}
 			// the nearest wave (two at once is rare)
 			Vec3 cam = camera.pos;
-			ShockwaveFx.Wave w = null;
-			for (ShockwaveFx.Wave x : ShockwaveFx.waves()) {
-				w = w == null || x.centre().distanceToSqr(cam) < w.centre().distanceToSqr(cam) ? x : w;
+			ShockwaveFx.Tint tint = ShockwaveFx.tint(cam);
+			if (tint == null) {
+				return;
 			}
-			double front = w.front();
-			float strength = (float) Math.pow(Math.max(0, 1 - front / PlantedC4.WAVE_HEARD), 0.5); // (clearly on past the blast)
+			ShockwaveFx.Wave w = tint.wave();
+			double front = tint.front();
+			float strength = (float) Math.pow(Math.max(0, 1 - front / w.heard()), 0.5); // (clearly on past the blast)
 			Vec3 c = w.centre().subtract(cam);
 			Matrix4f viewProj = new Matrix4f(PROJECTION).mul(camera.viewRotationMatrix);
 			Matrix4f inv = new Matrix4f(viewProj).invert();
@@ -112,16 +135,13 @@ public final class ShockwavePass {
 			inv.get(0, WAVE);
 			WAVE.putFloat(64, (float) c.x).putFloat(68, (float) c.y).putFloat(72, (float) c.z).putFloat(76, (float) front);
 			WAVE.putFloat(80, strength).putFloat(84, zeroToOne ? 1f : 0f).putFloat(88, (float) ((System.nanoTime() - w.start()) / 1e9)).putFloat(92, BAND);
-			WAVE.putFloat(96, sx).putFloat(100, sy).putFloat(104, (float) main.width / main.height).putFloat(108, 0f);
-			// the dust: in the sphere the front has swept, as bright as the light where you are (grey by day, dim at night)
-			double left = dev.countercraft.client.fx.C4Explosion.smokeLeft(w.age());
-			net.minecraft.core.BlockPos at = net.minecraft.core.BlockPos.containing(cam);
-			float day = 1f - mc.level.getSkyDarken() / 11f;
-			float sky = mc.level.getBrightness(net.minecraft.world.level.LightLayer.SKY, at) / 15f;
-			float lamp = mc.level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, at) / 15f;
-			float light = 0.12f + 0.88f * Math.max(sky * day, lamp * 0.7f);
-			WAVE.putFloat(112, (float) (DUST * left)).putFloat(116, (float) Math.min(front, PlantedC4.WAVE_HEARD)).putFloat(120, light)
-					.putFloat(124, 0f);
+			// Screen.w: the dust Minecraft's sky colour already has (ShockwaveFx.Tint); the shader adds a sky pixel's own rest
+			WAVE.putFloat(96, sx).putFloat(100, sy).putFloat(104, (float) main.width / main.height).putFloat(108, tint.skyDust());
+			// the dust: in the sphere the front has swept, its colour as lit where you are (the sky itself burns through
+			// Minecraft's sky colour)
+			WAVE.putFloat(112, tint.density()).putFloat(116, (float) tint.radius()).putFloat(120, tint.light()).putFloat(124, tint.orange());
+			float[] dust = tint.dust();
+			WAVE.putFloat(128, dust[0]).putFloat(132, dust[1]).putFloat(136, dust[2]).putFloat(140, 0f);
 			CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
 			encoder.writeToBuffer(waveInfo.slice(), WAVE.rewind());
 			var linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);

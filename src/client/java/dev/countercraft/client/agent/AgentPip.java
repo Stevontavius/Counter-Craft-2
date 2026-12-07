@@ -47,8 +47,9 @@ public final class AgentPip {
 	 */
 	public record State(String agent, String gun, dev.countercraft.client.skins.Skins.Skin finish, String clip, float clipTime, Scene scene, int x0, int y0,
 			int x1, int y1, ScreenRectangle scissorArea, ScreenRectangle bounds, net.minecraft.client.renderer.item.ItemStackRenderState item,
-			net.minecraft.world.item.ItemStack itemStack, String itemKnife, dev.countercraft.client.skins.Skins.Glove glove)
-			implements PictureInPictureRenderState {
+			net.minecraft.world.item.ItemStack itemStack, String itemKnife, dev.countercraft.client.skins.Skins.Glove glove,
+			net.minecraft.world.item.ItemStack helmet, net.minecraft.client.renderer.item.ItemStackRenderState offhand,
+			net.minecraft.world.entity.player.PlayerSkin minecraftSkin) implements PictureInPictureRenderState {
 		@Override
 		public float scale() {
 			return 1f;
@@ -76,12 +77,73 @@ public final class AgentPip {
 	public static void draw(GuiGraphicsExtractor g, String agent, String gun, dev.countercraft.client.skins.Skins.Skin finish, String clip, float clipTime,
 			Scene scene, int x0, int y0, int x1, int y1, net.minecraft.client.renderer.item.ItemStackRenderState item,
 			net.minecraft.world.item.ItemStack itemStack, String itemKnife, dev.countercraft.client.skins.Skins.Glove glove) {
+		draw(g, agent, gun, finish, clip, clipTime, scene, x0, y0, x1, y1, item, itemStack, itemKnife, glove, net.minecraft.world.item.ItemStack.EMPTY);
+	}
+
+	/** As above, wearing a Minecraft helmet ({@code helmet}: what's in the head slot; empty: none). */
+	public static void draw(GuiGraphicsExtractor g, String agent, String gun, dev.countercraft.client.skins.Skins.Skin finish, String clip, float clipTime,
+			Scene scene, int x0, int y0, int x1, int y1, net.minecraft.client.renderer.item.ItemStackRenderState item,
+			net.minecraft.world.item.ItemStack itemStack, String itemKnife, dev.countercraft.client.skins.Skins.Glove glove,
+			net.minecraft.world.item.ItemStack helmet) {
+		draw(g, agent, gun, finish, clip, clipTime, scene, x0, y0, x1, y1, item, itemStack, itemKnife, glove, helmet, null);
+	}
+
+	/** As above, a Minecraft item in the off hand ({@code offhand}; null: none), held as agents hold it in the world. */
+	public static void draw(GuiGraphicsExtractor g, String agent, String gun, dev.countercraft.client.skins.Skins.Skin finish, String clip, float clipTime,
+			Scene scene, int x0, int y0, int x1, int y1, net.minecraft.client.renderer.item.ItemStackRenderState item,
+			net.minecraft.world.item.ItemStack itemStack, String itemKnife, dev.countercraft.client.skins.Skins.Glove glove,
+			net.minecraft.world.item.ItemStack helmet, net.minecraft.client.renderer.item.ItemStackRenderState offhand) {
+		draw(g, agent, gun, finish, clip, clipTime, scene, x0, y0, x1, y1, item, itemStack, itemKnife, glove, helmet, offhand, null);
+	}
+
+	/**
+	 * As above, a Minecraft player in the agent's place ({@code minecraftSkin}; null: the agent): its skin, standing as the
+	 * agent would and holding what it would ({@link MinecraftFigure}).
+	 */
+	public static void draw(GuiGraphicsExtractor g, String agent, String gun, dev.countercraft.client.skins.Skins.Skin finish, String clip, float clipTime,
+			Scene scene, int x0, int y0, int x1, int y1, net.minecraft.client.renderer.item.ItemStackRenderState item,
+			net.minecraft.world.item.ItemStack itemStack, String itemKnife, dev.countercraft.client.skins.Skins.Glove glove,
+			net.minecraft.world.item.ItemStack helmet, net.minecraft.client.renderer.item.ItemStackRenderState offhand,
+			net.minecraft.world.entity.player.PlayerSkin minecraftSkin) {
 		if (AgentClient.data() == null) {
 			return;
 		}
 		ScreenRectangle r = new ScreenRectangle(x0, y0, x1 - x0, y1 - y0);
 		((GuiGraphicsAccessor) g).countercraft$guiRenderState().addPicturesInPictureState(
-				new State(agent, gun, finish, clip, clipTime, scene, x0, y0, x1, y1, null, r, item, itemStack, itemKnife, glove));
+				new State(agent, gun, finish, clip, clipTime, scene, x0, y0, x1, y1, null, r, item, itemStack, itemKnife, glove, helmet, offhand,
+						minecraftSkin));
+	}
+
+	private static AgentAnimator posed;
+	private static AgentData posedData;
+
+	/**
+	 * Where {@code bones} are in a clip's frame ({@link #clipFor}'s; agent model space: facing +Z, Y up, blocks): x, y, z
+	 * each, in order; null without the clip, or if a bone is missing.
+	 */
+	public static float[] bones(String clip, float clipTime, String... bones) {
+		AgentData data = AgentClient.data();
+		if (data == null || clip == null) {
+			return null;
+		}
+		if (posed == null || posedData != data) {
+			posed = new AgentAnimator(data);
+			posedData = data;
+		}
+		if (!posed.showClip(clip, clipTime)) {
+			return null;
+		}
+		float[] out = new float[bones.length * 3];
+		for (int i = 0; i < bones.length; i++) {
+			int b = data.skeleton().index(bones[i]);
+			if (b < 0) {
+				return null;
+			}
+			out[i * 3] = posed.model[b * 12 + 3];
+			out[i * 3 + 1] = posed.model[b * 12 + 7];
+			out[i * 3 + 2] = posed.model[b * 12 + 11];
+		}
+		return out;
 	}
 
 	/** The CS2 buy menu clip for a weapon (mod id) and team, or null: t_buymenu_ak_03, ct_buymenu_m4a1 (= M4A1-S)... */
@@ -141,6 +203,8 @@ public final class AgentPip {
 		private final ProjectionMatrixBuffer projectionBuffer = new ProjectionMatrixBuffer("countercraft agent preview");
 		private final AgentRenderer agentRenderer = new AgentRenderer();
 		private final Map<String, AgentAnimator> animators = new HashMap<>();
+		private net.minecraft.client.renderer.entity.state.HumanoidRenderState helmetState;
+		private final MinecraftFigure figure = MinecraftFigure.create();
 
 		@Override
 		public Class<State> getRenderStateClass() {
@@ -192,13 +256,80 @@ public final class AgentPip {
 			ps.translate((float) (right * UNIT), (float) (dz * UNIT), (float) (-fwd * UNIT));
 			// the agent faces model +Z; CS2's character yaw relative to the camera, turned to view space
 			ps.rotate(Axis.YP.rotationDegrees(sc.charYaw() - sc.camYaw() + 180f));
+			if (s.offhand() != null && !s.offhand().isEmpty()) {
+				AgentAim.shieldArm(data.skeleton(), anim.model, anim.aimYaw(), 0f); // (the arm at rest, holding it: as in the world)
+			}
 			agentRenderer.finish = s.finish();
 			agentRenderer.glove = s.glove();
-		agentRenderer.submit(data, model, anim, s.gun(), ps, collector, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, false);
+			if (s.minecraftSkin() != null && minecraft(s, data, model, anim, ps, collector)) {
+				return;
+			}
+			agentRenderer.submit(data, model, anim, s.gun(), ps, collector, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, false);
+			if (!s.helmet().isEmpty() && Minecraft.getInstance().player != null
+					&& Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(Minecraft.getInstance().player)
+							instanceof net.minecraft.client.renderer.entity.LivingEntityRenderer<?, ?, ?> r) {
+				if (helmetState == null) {
+					helmetState = AgentClient.helmetState(r);
+				}
+				AgentClient.helmet(s.helmet(), helmetState, anim, ps, collector, LightCoordsUtil.FULL_BRIGHT, 0, r);
+			}
 			if (s.item() != null) {
 				agentRenderer.submitItem(data, anim, s.item(), s.itemStack(), null, ps, collector, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, 0,
 						s.itemKnife());
 			}
+			if (s.offhand() != null && !s.offhand().isEmpty()) {
+				agentRenderer.submitOffhand(data, anim, s.offhand(), -1f, ps, collector, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, 0);
+			}
+		}
+
+		/**
+		 * The Minecraft player in the agent's place: the figure in its pose, then what the agent holds (both hands), moved
+		 * into the figure's hands with them (held the same way), and the helmet on its head. False: a bone it needs is
+		 * missing.
+		 */
+		private boolean minecraft(State s, AgentData data, AgentModel model, AgentAnimator anim, PoseStack ps, SubmitNodeCollector collector) {
+			int light = LightCoordsUtil.FULL_BRIGHT;
+			ps.pushPose();
+			ps.rotate(Axis.YP.rotationDegrees(-anim.bodyYaw));
+			if (!figure.submit(data, model, anim, s.minecraftSkin(), ps, collector, light)) {
+				ps.popPose();
+				return false;
+			}
+			float dx = figure.offset[0], dy = figure.offset[1], dz = figure.offset[2];
+			if (s.gun() != null) {
+				ps.pushPose();
+				ps.translate(dx, dy, dz);
+				agentRenderer.submitWeapon(data, anim, s.gun(), ps, collector, light, OverlayTexture.NO_OVERLAY);
+				ps.popPose();
+			}
+			if (!s.helmet().isEmpty() && Minecraft.getInstance().player != null
+					&& Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(Minecraft.getInstance().player)
+							instanceof net.minecraft.client.renderer.entity.LivingEntityRenderer<?, ?, ?> r) {
+				if (helmetState == null) {
+					helmetState = AgentClient.helmetState(r);
+				}
+				ps.pushPose();
+				ps.mulPose(figure.head);
+				AgentClient.helmetAt(s.helmet(), helmetState, ps, collector, light, 0, r, MinecraftFigure.PX * 16f);
+				ps.popPose();
+			}
+			ps.popPose();
+			if (s.item() != null) {
+				// (submitItem turns to the body yaw itself: the offset turned with it)
+				org.joml.Vector3f off = new org.joml.Vector3f(dx, dy, dz).rotateY((float) Math.toRadians(-anim.bodyYaw));
+				ps.pushPose();
+				ps.translate(off.x, off.y, off.z);
+				agentRenderer.submitItem(data, anim, s.item(), s.itemStack(), null, ps, collector, light, OverlayTexture.NO_OVERLAY, 0, s.itemKnife());
+				ps.popPose();
+			}
+			if (s.offhand() != null && !s.offhand().isEmpty()) {
+				org.joml.Vector3f off = new org.joml.Vector3f(dx, dy, dz).rotateY((float) Math.toRadians(-anim.bodyYaw));
+				ps.pushPose();
+				ps.translate(off.x, off.y, off.z);
+				agentRenderer.submitOffhand(data, anim, s.offhand(), -1f, ps, collector, light, OverlayTexture.NO_OVERLAY, 0);
+				ps.popPose();
+			}
+			return true;
 		}
 
 		@Override

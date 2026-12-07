@@ -76,7 +76,10 @@ public final class Footsteps {
 	}
 
 	private static void emit(LocalPlayer p, int kind, int surface) {
-		play(kind, surface, p.position());
+		// heard when it shows: Minecraft draws the camera a tick behind the movement, so a sound played now would land 50
+		// ms ahead of the landing you see (CS2's come together, and its bunny hop timing goes by them). Sound ticks run
+		// after the player's, so 2 is the next tick
+		play(kind, surface, p.position(), 2);
 		if (ClientPlayNetworking.canSend(StepPayload.TYPE)) {
 			ClientPlayNetworking.send(new StepPayload(kind, surface));
 		}
@@ -84,10 +87,10 @@ public final class Footsteps {
 
 	/** Someone else's step (from the server). */
 	public static void remote(StepFxPayload s) {
-		play(s.kind(), s.surface(), new Vec3(s.x(), s.y(), s.z()));
+		play(s.kind(), s.surface(), new Vec3(s.x(), s.y(), s.z()), 0);
 	}
 
-	private static void play(int kind, int surface, Vec3 feet) {
+	private static void play(int kind, int surface, Vec3 feet, int delay) {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc.level == null) {
 			return;
@@ -97,12 +100,12 @@ public final class Footsteps {
 		String surf = Surfaces.name(surface).toLowerCase();
 		switch (kind) {
 			case StepPayload.JUMP -> {
-				sound(TEAM + surf + ".stepleft", at, curve(STEP_CURVE, units), 1f);
-				sound("default.walkjump", at, curve(JUMP_CURVE, units), 1f);
+				sound(TEAM + surf + ".stepleft", at, curve(STEP_CURVE, units), 1f, delay);
+				sound("default.walkjump", at, curve(JUMP_CURVE, units), 1f, delay);
 			}
 			// Base.Land: pitch 1.01 +- 0.06
-			case StepPayload.LAND -> sound("land_" + surf + ".stepleft", at, curve(LAND_CURVE, units), 1f + (RANDOM.nextFloat() - 0.5f) * 0.12f);
-			default -> sound(TEAM + surf + ".stepleft", at, curve(STEP_CURVE, units) * (1.0 - 0.1 * RANDOM.nextDouble()), 1f);
+			case StepPayload.LAND -> sound("land_" + surf + ".stepleft", at, curve(LAND_CURVE, units), 1f + (RANDOM.nextFloat() - 0.5f) * 0.12f, delay);
+			default -> sound(TEAM + surf + ".stepleft", at, curve(STEP_CURVE, units) * (1.0 - 0.1 * RANDOM.nextDouble()), 1f, delay);
 		}
 	}
 
@@ -110,13 +113,18 @@ public final class Footsteps {
 	 * Played without Minecraft's distance attenuation (still positioned for direction): the volume is CS2's curve for
 	 * this distance, times the soundevent's own volume (in the pack's sounds.json).
 	 */
-	private static void sound(String id, Vec3 at, double volume, float pitch) {
+	private static void sound(String id, Vec3 at, double volume, float pitch, int delay) {
 		if (volume <= 0.001) {
 			return;
 		}
 		Identifier sid = CounterCraft.id(id);
-		Minecraft.getInstance().getSoundManager().play(new SimpleSoundInstance(sid, SoundSource.PLAYERS, (float) Math.min(1.0, volume), pitch,
-				RANDOM, false, 0, SoundInstance.Attenuation.NONE, at.x, at.y, at.z, false));
+		SimpleSoundInstance s = new SimpleSoundInstance(sid, SoundSource.PLAYERS, (float) Math.min(1.0, volume), pitch, RANDOM, false, 0,
+				SoundInstance.Attenuation.NONE, at.x, at.y, at.z, false);
+		if (delay > 0) {
+			Minecraft.getInstance().getSoundManager().playDelayed(s, delay);
+		} else {
+			Minecraft.getInstance().getSoundManager().play(s);
+		}
 	}
 
 	/** Piecewise-linear CS2 distance-volume curve (flat beyond the end points). */

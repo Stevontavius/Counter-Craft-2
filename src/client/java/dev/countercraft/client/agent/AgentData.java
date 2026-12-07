@@ -37,7 +37,7 @@ public final class AgentData implements GraphInstance.Source {
 
 	private final Opener opener;
 	private final AgentSkeleton skeleton;
-	private final ByteBuffer clipBytes;
+	private final java.util.List<ByteBuffer> archives = new java.util.ArrayList<>();
 	private final Map<String, int[]> clipIndex = new HashMap<>();
 	private final Map<String, AgentClip> clips = new HashMap<>();
 	private final Map<String, Optional<GraphDef>> graphs = new HashMap<>();
@@ -50,22 +50,34 @@ public final class AgentData implements GraphInstance.Source {
 		skeleton = new AgentSkeleton(json("skeleton.json"));
 		JsonObject index = json("index.json");
 		rootGraph = index.has("root") ? index.get("root").getAsString() : "worldmodel";
-		clipBytes = ByteBuffer.wrap(opener.open("clips.bin")).order(ByteOrder.LITTLE_ENDIAN);
-		byte[] magic = new byte[4];
-		clipBytes.get(magic);
-		if (!"CAB1".equals(new String(magic, StandardCharsets.US_ASCII))) {
-			throw new IOException("agents/clips.bin is not a CAB1 archive");
-		}
-		int n = clipBytes.getInt();
-		for (int i = 0; i < n; i++) {
-			String name = AgentClip.str(clipBytes);
-			int len = clipBytes.getInt();
-			clipIndex.put(name, new int[] {clipBytes.position(), len});
-			clipBytes.position(clipBytes.position() + len);
+		archive("clips.bin");
+		try {
+			archive("intro_clips.bin"); // CS2's team intro gestures (the pack's extras step, from BETA 1.4)
+		} catch (IOException e) {
+			// an older pack: no gestures, the agents stand as they are
 		}
 	}
 
-	/** Names of every clip in the pack (clips.bin). */
+	/** Index one CAB1 clip archive. */
+	private void archive(String path) throws IOException {
+		ByteBuffer bytes = ByteBuffer.wrap(opener.open(path)).order(ByteOrder.LITTLE_ENDIAN);
+		byte[] magic = new byte[4];
+		bytes.get(magic);
+		if (!"CAB1".equals(new String(magic, StandardCharsets.US_ASCII))) {
+			throw new IOException("agents/" + path + " is not a CAB1 archive");
+		}
+		int which = archives.size();
+		archives.add(bytes);
+		int n = bytes.getInt();
+		for (int i = 0; i < n; i++) {
+			String name = AgentClip.str(bytes);
+			int len = bytes.getInt();
+			clipIndex.put(name, new int[] {which, bytes.position(), len});
+			bytes.position(bytes.position() + len);
+		}
+	}
+
+	/** Names of every clip in the pack (clips.bin, intro_clips.bin). */
 	public java.util.Set<String> clipNames() {
 		return java.util.Collections.unmodifiableSet(clipIndex.keySet());
 	}
@@ -91,9 +103,9 @@ public final class AgentData implements GraphInstance.Source {
 			if (at == null) {
 				return null;
 			}
-			ByteBuffer b = clipBytes.duplicate().order(ByteOrder.LITTLE_ENDIAN);
-			b.position(at[0]);
-			b.limit(at[0] + at[1]);
+			ByteBuffer b = archives.get(at[0]).duplicate().order(ByteOrder.LITTLE_ENDIAN);
+			b.position(at[1]);
+			b.limit(at[1] + at[2]);
 			c = AgentClip.read(id, b.slice().order(ByteOrder.LITTLE_ENDIAN));
 			clips.put(id, c);
 		}

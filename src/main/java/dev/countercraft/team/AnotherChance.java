@@ -100,7 +100,12 @@ public final class AnotherChance {
 		ServerPlayNetworking.registerGlobalReceiver(ChancePayload.TYPE, (payload, context) -> choose(context.player(), payload));
 		ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> {
 			if (!alive && of(newPlayer).state() == DOWN) {
-				lock(newPlayer, alive(newPlayer.level().getServer()));
+				if (CounterCraft.retakes(newPlayer.level())) {
+					dev.countercraft.retakes.Match.respawned(newPlayer, oldPlayer); // (not hardcore: spectating's ours to start)
+				}
+				if (of(newPlayer).state() == DOWN) {
+					lock(newPlayer, alive(newPlayer.level().getServer()));
+				}
 			}
 		});
 		ServerTickEvents.END_SERVER_TICK.register(AnotherChance::tick);
@@ -148,6 +153,10 @@ public final class AnotherChance {
 	 * Another Chance (true); otherwise the run is over, for them and for everyone waiting.
 	 */
 	public static boolean died(ServerPlayer p) {
+		if (dev.countercraft.retakes.Match.downOnDeath(p)) {
+			down(p); // Minecraft Retakes: out of the round, watching whoever's left (the round decides the rest)
+			return true;
+		}
 		if (!p.level().getLevelData().isHardcore() || !p.hasAttached(Teams.TEAM) || TeamLock.pending(p)) {
 			return false;
 		}
@@ -307,6 +316,20 @@ public final class AnotherChance {
 			default -> {
 			}
 		}
+	}
+
+	/** Minecraft Retakes: {@code p} is out of the round (died, or came in after it started), spectating. */
+	public static void down(ServerPlayer p) {
+		p.setAttached(STATE, new State(DOWN, 0, false, p.level().getServer().overworld().getGameTime()));
+		if (p.isAlive()) {
+			p.setGameMode(GameType.SPECTATOR);
+			lock(p, alive(p.level().getServer()));
+		}
+	}
+
+	/** Minecraft Retakes: back in for the next round, where they are (the round puts them at the spawn). */
+	public static void revive(ServerPlayer p) {
+		respawn(p, new TeleportTransition(p.level(), p.position(), Vec3.ZERO, p.getYRot(), 0f, TeleportTransition.DO_NOTHING));
 	}
 
 	private static void respawn(ServerPlayer p, TeleportTransition to) {

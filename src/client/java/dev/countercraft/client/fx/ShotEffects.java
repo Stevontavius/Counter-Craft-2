@@ -17,7 +17,6 @@ import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.rendertype.RenderType;
-import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.LightCoordsUtil;
@@ -48,6 +47,11 @@ public final class ShotEffects {
 	private static final float FLASH_REACH = 0.45f;
 	private static final float INCH = 0.0254f;
 	private static final Identifier SPARK = CounterCraft.id("textures/fx/spark.png");
+	/** A soft round glow (Counter-Craft 2's own texture): the flash's bloom where there's no CC2 Shaders to do it. */
+	private static final Identifier GLOW = CounterCraft.id("textures/misc/glow.png");
+	/** That glow's size (x the flash's largest sprite) and strength: set by eye (CS2's bloom is its renderer's). */
+	private static final float GLOW_SIZE = 1.6f;
+	private static final float GLOW_STRENGTH = 0.45f;
 	private static final Identifier ROPE = CounterCraft.id("textures/fx/tracer_rope.png");
 	private static final Identifier[] FIRE = {CounterCraft.id("textures/fx/flash_fire_0.png"), CounterCraft.id("textures/fx/flash_fire_1.png"),
 			CounterCraft.id("textures/fx/flash_fire_2.png"), CounterCraft.id("textures/fx/flash_fire_3.png")};
@@ -59,6 +63,32 @@ public final class ShotEffects {
 	}
 
 	private static final List<Tracer> TRACERS = new ArrayList<>();
+
+	/** A sniper rifle shot's smoke trail (CS2's weapon_tracers_rifle_wisp), muzzle to where it ended. */
+	private record Wisp(Vec3 start, Vec3 end, long born, long seed) {
+	}
+
+	private static final List<Wisp> WISPS = new ArrayList<>();
+	/** The wisp's rope texture (the CS2 pack's, converted with the bullet holes); missing: a soft glow stands in. */
+	private static final Identifier WISP = CounterCraft.id("textures/fx/smoke_wisp.png");
+	/**
+	 * CS2's weapon_tracers_rifle_wisp: a rope of 36 points along the path, warm orange (255, 156, 85) turning pale grey
+	 * (203-227) by 15 % of its life, its texture repeating every 350 to 750 units along it. In CS2 it reads as a thin,
+	 * straight white streak that hangs and fades: its points' 0.15-1.5 s lives, 0.1-0.5 alphas, 3 -> 0.5 -> 5 radius
+	 * scale and 30 u/s^2 fall broke it into a wavy, patchy smoke here (its rope shading is its particle code), so it's
+	 * drawn straight, thin and even, fading over the longer lives (by eye, after CS2's look).
+	 */
+	private static final int WISP_POINTS = 36;
+	/** Its radius (units), from thin to a little wider as it fades (by eye: CS2's 3 x 0.5..5 read as puffs). */
+	private static final float WISP_RADIUS = 1.6f;
+	private static final float WISP_SPREAD = 2.5f;
+	/** Its least half width on screen (pixels), so it reads as a line far off too, as CS2's does. */
+	private static final double WISP_MIN_HALF_PIXELS = 1.0;
+	/** Its alpha (by eye, through Minecraft's plain blend) and how long its points last (s; CS2's longest lives). */
+	private static final float WISP_ALPHA = 0.6f;
+	private static final float WISP_LIFE_MIN = 0.9f;
+	private static final float WISP_LIFE_MAX = 1.5f;
+	private static final float WISP_V_UNITS = 550f;
 	private static final List<Flash> WORLD_FLASHES = new ArrayList<>();
 	private static final Random RANDOM = new Random();
 	/** Brightness of tracers (CS2's trail overbright isn't extracted; set by eye) and their minimum half width (pixels). */
@@ -142,6 +172,19 @@ public final class ShotEffects {
 				MuzzleLight.flash(start);
 			}
 		}
+		// each bullet through a smoke grenade's cloud clears its path for a moment, as in CS2 (from the eye, where the shot
+		// is traced from: the shooter sees straight down the tunnel)
+		for (Vec3 end : p.ends()) {
+			SmokeVolumes.bullet(shooter.getEyePosition(), end);
+		}
+		if ("sniper_rifle".equals(spec.type())) {
+			// a sniper rifle's lingering smoke trail
+			for (Vec3 end : p.ends()) {
+				if (end.distanceToSqr(start) > 1) {
+					WISPS.add(new Wisp(start, end, now, RANDOM.nextLong()));
+				}
+			}
+		}
 		if (spec.taser()) {
 			// the Zeus: two crackling lightning arcs from its prongs to where it hit, and the creature hit wrapped in it
 			for (Vec3 end : p.ends()) {
@@ -153,8 +196,11 @@ public final class ShotEffects {
 		if (t == null) {
 			return;
 		}
+		// every bullet (CC2 Options > Video > Tracers on Every Bullet), or CS2's every Nth as the server picked; a gun with
+		// none (silenced) never has one
+		boolean every = dev.countercraft.client.options.CcOptions.everyTracer() && spec.fx().tracerEvery(p.silenced()) > 0;
 		for (int i = 0; i < p.ends().size(); i++) {
-			if ((p.tracers() & (1 << i)) == 0) {
+			if (!every && (p.tracers() & (1 << i)) == 0) {
 				continue;
 			}
 			Vec3 d = p.ends().get(i).subtract(start);
@@ -224,9 +270,18 @@ public final class ShotEffects {
 	private static void rememberMuzzle(Vector3f v) {
 		Minecraft mc = Minecraft.getInstance();
 		Camera cam = mc.gameRenderer.mainCamera();
-		// the hand pass starts from the inverse view rotation (the model-view matrix re-applies it), so the pose gives
-		// a camera-relative point in world axes: rotate it into view space first
-		v = cam.getViewRotationMatrix(new org.joml.Matrix4f()).transformPosition(new Vector3f(v));
+		float[] punch = dev.countercraft.client.GunClient.viewPunch(mc.getDeltaTracker().getGameTimeDeltaPartialTick(false));
+		if (dev.countercraft.client.shaders.CcShaders.handPass()) {
+			// a shader pack's hand (Iris): the pose starts at identity (view space) and the hand's punch (GameRendererMixin,
+			// hand sign: Rx(up) then Ry(-right)) is in the projection, not the pose: apply it here
+			if (punch != null) {
+				v = new Vector3f(v).rotateY((float) Math.toRadians(-punch[1])).rotateX((float) Math.toRadians(punch[0]));
+			}
+		} else {
+			// the hand pass starts from the inverse view rotation (the model-view matrix re-applies it), so the pose gives
+			// a camera-relative point in world axes: rotate it into view space first
+			v = cam.getViewRotationMatrix(new org.joml.Matrix4f()).transformPosition(new Vector3f(v));
+		}
 		if (v.z >= -1e-3) {
 			return;
 		}
@@ -236,7 +291,6 @@ public final class ShotEffects {
 		// v is where the muzzle shows on screen (hand view space). The world is drawn through the camera's recoil punch
 		// (GameRendererMixin: Rx(-up) then Ry(right)), so the world point at that spot is the punch undone.
 		Vector3f c = new Vector3f(v.x * s, v.y * s, v.z);
-		float[] punch = dev.countercraft.client.GunClient.viewPunch(mc.getDeltaTracker().getGameTimeDeltaPartialTick(false));
 		if (punch != null) {
 			c.rotateX((float) Math.toRadians(punch[0])).rotateY((float) Math.toRadians(-punch[1]));
 		}
@@ -251,6 +305,12 @@ public final class ShotEffects {
 	/** Tracers and other players' muzzle flashes (camera-relative, with the level's pose stack). */
 	public static void submitWorld(LevelRenderContext ctx) {
 		MuzzleLight.frame();
+		if (dev.countercraft.client.shaders.CcShaders.shadowPass()) {
+			return; // (tracers, flashes and wisps of smoke cast no shadow in the shaders' shadow map)
+		}
+		if (!WISPS.isEmpty()) {
+			submitWisps(ctx);
+		}
 		if (TRACERS.isEmpty() && WORLD_FLASHES.isEmpty()) {
 			return;
 		}
@@ -376,6 +436,15 @@ public final class ShotEffects {
 				collector.submitCustomGeometry(ps, additive(FIRE[s]), (p, vc) -> mine.forEach(q -> sprite(p, vc, q, right, up)));
 			}
 		}
+		if (!dev.countercraft.client.shaders.CcShaders.enabled()) {
+			// Minecraft has no bloom (CC2 Shaders blooms the flash itself): a soft glow round it instead
+			float along = (f.along()[0] + f.along()[1]) * 0.5f * FLASH_REACH * unit;
+			float radius = f.radius()[1] * f.radiusScale() * FLASH_SIZE * unit * GLOW_SIZE;
+			float a = fade * GLOW_STRENGTH;
+			int[] c = f.color()[0];
+			float[] g = {x + fx * along, y + fy * along, z + fz * along, radius, 0f, a * c[0] / 255f, a * c[1] / 255f, a * c[2] / 255f, 0};
+			collector.submitCustomGeometry(ps, additive(GLOW), (p, vc) -> sprite(p, vc, g, right, up));
+		}
 	}
 
 	/** Sparks thrown forward from the muzzle (CS2's spark child: ~200-400 u/s, short streaks), 0.1 s. */
@@ -438,19 +507,102 @@ public final class ShotEffects {
 				.setNormal(p, 0f, 1f, 0f);
 	}
 
-	/** Additive blending carries brightness in the colour, so alpha stays opaque. */
+	/**
+	 * Additive blending carries brightness in the colour, so alpha (unused by the blend) is a marker: 254 tells CC2
+	 * Shaders' emissive program this is a flash, spark or tracer (brighter than white, glowing), not the other things it
+	 * draws (spider eyes, the Zeus's display: their own colour, no glow).
+	 */
 	private static int color(float r, float g, float b) {
 		int ri = (int) (Math.max(0f, Math.min(1f, r)) * 255);
 		int gi = (int) (Math.max(0f, Math.min(1f, g)) * 255);
 		int bi = (int) (Math.max(0f, Math.min(1f, b)) * 255);
-		return 0xFF000000 | ri << 16 | gi << 8 | bi;
+		return 0xFE000000 | ri << 16 | gi << 8 | bi;
 	}
 
 	private static RenderType additive(Identifier tex) {
-		return RenderTypes.energySwirl(tex, 0f, 0f); // the additive pipeline in 26.3 (eyes is no longer additive)
+		return dev.countercraft.client.gpu.MeshTypes.additive(tex);
+	}
+
+	/** The sniper rifles' smoke trails: each a camera-facing rope along the shot, widening a little as it fades. */
+	private static void submitWisps(LevelRenderContext ctx) {
+		Minecraft mc = Minecraft.getInstance();
+		Vec3 eye = mc.gameRenderer.mainCamera().position();
+		long now = System.nanoTime();
+		WISPS.removeIf(w -> (now - w.born()) / 1e9 > WISP_LIFE_MAX);
+		Identifier tex = mc.getResourceManager().getResource(WISP).isPresent() ? WISP : GLOW;
+		// radius per block away of a WISP_MIN_HALF_PIXELS line
+		float minPerBlock = (float) (Math.tan(Math.toRadians(mc.gameRenderer.mainCamera().getFov() / 2)) * WISP_MIN_HALF_PIXELS
+				/ Math.max(1, mc.getWindow().getHeight() / 2.0));
+		List<float[]> ropes = new ArrayList<>();
+		for (Wisp w : WISPS) {
+			float age = (now - w.born()) / 1e9f;
+			Random r = new Random(w.seed());
+			Vec3 d = w.end().subtract(w.start());
+			float[] pts = new float[WISP_POINTS * 8];
+			for (int i = 0; i < WISP_POINTS; i++) {
+				float t = i / (float) (WISP_POINTS - 1);
+				float life = WISP_LIFE_MIN + (WISP_LIFE_MAX - WISP_LIFE_MIN) * r.nextFloat();
+				float alpha0 = WISP_ALPHA * (0.85f + 0.15f * r.nextFloat());
+				float grey = (203f + 24f * r.nextFloat()) / 255f;
+				float k = Math.min(1f, age / life);
+				Vec3 c = w.start().add(d.scale(t)).subtract(eye);
+				float scale = 1f + (WISP_SPREAD - 1f) * k;
+				// it thins out as it goes: fading out over the later part of its life
+				float a = age >= life ? 0f : alpha0 * Math.min(1f, (1f - k) * 1.6f);
+				// (right by the camera, its early burst covered the view in first person: faded out there)
+				float near = (float) c.length();
+				a *= Math.max(0f, Math.min(1f, (near - 1.0f) / 2.5f));
+				float warm = Math.max(0f, 1f - k / 0.15f);
+				int o = i * 8;
+				pts[o] = (float) c.x;
+				pts[o + 1] = (float) c.y;
+				pts[o + 2] = (float) c.z;
+				pts[o + 3] = Math.max(WISP_RADIUS * scale / (float) UNITS, near * minPerBlock);
+				pts[o + 4] = grey + (1f - grey) * warm;
+				pts[o + 5] = grey + (156f / 255f - grey) * warm;
+				pts[o + 6] = grey + (85f / 255f - grey) * warm;
+				pts[o + 7] = a;
+			}
+			ropes.add(pts);
+		}
+		int light = net.minecraft.util.LightCoordsUtil.getLightCoords(mc.level, net.minecraft.core.BlockPos.containing(eye));
+		ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), dev.countercraft.client.gpu.MeshTypes.smoke(tex), (pose, vc) -> {
+			for (float[] pts : ropes) {
+				float v = 0f;
+				for (int i = 0; i + 1 < WISP_POINTS; i++) {
+					int o = i * 8;
+					int q = o + 8;
+					Vector3f p0 = new Vector3f(pts[o], pts[o + 1], pts[o + 2]);
+					Vector3f p1 = new Vector3f(pts[q], pts[q + 1], pts[q + 2]);
+					Vector3f dir = new Vector3f(p1).sub(p0);
+					float len = dir.length();
+					if (len < 1e-5f) {
+						continue;
+					}
+					Vector3f side = dir.cross(new Vector3f(p0).add(p1).mul(0.5f), new Vector3f());
+					if (side.lengthSquared() < 1e-12f) {
+						continue;
+					}
+					side.normalize();
+					float v1 = v + len * (float) UNITS / WISP_V_UNITS;
+					smokeVertex(pose, vc, p0.x - side.x * pts[o + 3], p0.y - side.y * pts[o + 3], p0.z - side.z * pts[o + 3], 0f, v, pts, o, light);
+					smokeVertex(pose, vc, p0.x + side.x * pts[o + 3], p0.y + side.y * pts[o + 3], p0.z + side.z * pts[o + 3], 1f, v, pts, o, light);
+					smokeVertex(pose, vc, p1.x + side.x * pts[q + 3], p1.y + side.y * pts[q + 3], p1.z + side.z * pts[q + 3], 1f, v1, pts, q, light);
+					smokeVertex(pose, vc, p1.x - side.x * pts[q + 3], p1.y - side.y * pts[q + 3], p1.z - side.z * pts[q + 3], 0f, v1, pts, q, light);
+					v = v1;
+				}
+			}
+		});
+	}
+
+	private static void smokeVertex(PoseStack.Pose pose, VertexConsumer vc, float x, float y, float z, float u, float v, float[] pts, int o, int light) {
+		int a = Math.round(Math.max(0f, Math.min(1f, pts[o + 7])) * 255);
+		int col = a << 24 | Math.round(pts[o + 4] * 255) << 16 | Math.round(pts[o + 5] * 255) << 8 | Math.round(pts[o + 6] * 255);
+		vc.addVertex(pose, x, y, z).setColor(col).setUv(u, v).setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(pose, 0f, 1f, 0f);
 	}
 
 	public static void clear() {
+		WISPS.clear();
 		TRACERS.clear();
 		WORLD_FLASHES.clear();
 		vmFlash = null;

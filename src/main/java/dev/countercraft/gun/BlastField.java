@@ -26,6 +26,8 @@ public final class BlastField {
 	/** Grid half size (blocks): nothing further than the blast radius in a straight line can be hit. */
 	static final int H = (int) Math.ceil(PlantedC4.BLAST_RADIUS) + 1;
 	static final int N = 2 * H + 1;
+	/** The field's reach (blocks from the bomb): a sphere in the grid. Past it, {@link #beyond}. */
+	public static final double REACH = PlantedC4.BLAST_RADIUS + 1;
 	/** Each block of detour around walls counts this much extra on top of the detour itself (Counter-Craft's value). */
 	public static final double CORNER = 1.0;
 	/** The longest path followed (blocks): past it even the corner-free remainder would be out of reach. */
@@ -63,8 +65,16 @@ public final class BlastField {
 	private int passes;
 	private final BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
 
+	/** The crater the bomb will blow (survival), or null: its blocks count as open, being about to go. */
+	private final Crater crater;
+
 	public BlastField(ServerLevel level, Vec3 centre) {
+		this(level, centre, null);
+	}
+
+	public BlastField(ServerLevel level, Vec3 centre, Crater crater) {
 		this.level = level;
+		this.crater = crater;
 		BlockPos o = BlockPos.containing(centre);
 		this.origin = level.getBlockState(o).getCollisionShape(level, o).isEmpty() ? o : o.above();
 		start();
@@ -108,7 +118,7 @@ public final class BlastField {
 			} else {
 				m.set(wx, wy, wz);
 				BlockState s = level.getBlockState(m);
-				pass = s.isAir() || s.getCollisionShape(level, m).isEmpty();
+				pass = s.isAir() || s.getCollisionShape(level, m).isEmpty() || crater != null && Crater.destroys(s) && crater.contains(wx, wy, wz);
 			}
 			open[cell] = o = (byte) (pass ? 1 : 2);
 		}
@@ -122,7 +132,7 @@ public final class BlastField {
 	/** Work on the pass for up to {@code nanos}: true when a pass finished during this call (and another began). */
 	public boolean step(long nanos) {
 		long end = System.nanoTime() + nanos;
-		double r2 = (PlantedC4.BLAST_RADIUS + 1) * (PlantedC4.BLAST_RADIUS + 1);
+		double r2 = REACH * REACH;
 		int checks = 0;
 		while (bucket < buckets.length) {
 			if (sizes[bucket] == 0) {
@@ -261,48 +271,99 @@ public final class BlastField {
 	}
 
 	/**
-	 * Past the grid (beyond the blast's reach, where the wave is still heard and felt, harmlessly): the path to where the
-	 * straight line from the bomb leaves the grid, then straight on, if nothing solid stands in that last stretch.
-	 * {path, detour} (the detour made inside the grid), or null if walled off. Inside the grid: null.
+	 * Past the field ({@link #REACH}: a survival bomb's reach goes on to 2.5x it, and the wave is heard further still):
+	 * the path to where it leaves the field on the way (the straight line's point there, or where that's in the ground,
+	 * the lowest point above it up the field's edge the wave reaches), then on through the open air over the ground
+	 * between: the shortest way over it, as a string pulled taut over the hills (the wave doesn't dip into every hollow).
+	 * Something under a roof is reached only by a straight way in. {path, detour} (the detour made inside the field and
+	 * over the hills), or null if walled off. Inside the field: null.
 	 */
 	private double[] beyond(AABB box, Vec3 centre) {
 		Vec3 to = box.getCenter();
-		int cx = gx(to.x);
-		int cy = gy(to.y);
-		int cz = gz(to.z);
-		if (cx >= 0 && cy >= 0 && cz >= 0 && cx < N && cy < N && cz < N) {
+		Vec3 d = to.subtract(centre);
+		double edge = REACH - 2.5;
+		if (d.length() <= edge) {
 			return null;
 		}
-		Vec3 d = to.subtract(centre);
-		double edge = (H - 1.5) / Math.max(Math.abs(d.x), Math.max(Math.abs(d.y), Math.abs(d.z)));
-		Vec3 out = centre.add(d.scale(edge));
+		double flat = Math.hypot(d.x, d.z);
+		Vec3 across = flat < 1e-6 ? new Vec3(1, 0, 0) : new Vec3(d.x / flat, 0, d.z / flat);
 		double best = Double.NaN;
 		int bx = 0;
 		int by = 0;
 		int bz = 0;
-		for (int x = gx(out.x) - 1; x <= gx(out.x) + 1; x++) {
-			for (int y = gy(out.y) - 1; y <= gy(out.y) + 1; y++) {
-				for (int z = gz(out.z) - 1; z <= gz(out.z) + 1; z++) {
-					double p = path(x, y, z);
-					if (!Double.isNaN(p) && (Double.isNaN(best) || p < best)) {
-						best = p;
-						bx = x;
-						by = y;
-						bz = z;
+		// up the field's edge from the straight line, a block at a time, to the first place the wave gets to
+		for (double up = Math.atan2(d.y, flat); up <= Math.PI / 2 + 1e-9 && Double.isNaN(best); up += 1 / edge) {
+			Vec3 q = centre.add(across.scale(Math.cos(up) * edge)).add(0, Math.sin(up) * edge, 0);
+			for (int x = gx(q.x) - 1; x <= gx(q.x) + 1; x++) {
+				for (int y = gy(q.y) - 1; y <= gy(q.y) + 1; y++) {
+					for (int z = gz(q.z) - 1; z <= gz(q.z) + 1; z++) {
+						double p = path(x, y, z);
+						if (!Double.isNaN(p) && (Double.isNaN(best) || p < best)) {
+							best = p;
+							bx = x;
+							by = y;
+							bz = z;
+						}
 					}
 				}
 			}
 		}
-		if (Double.isNaN(best) || level.clip(new ClipContext(out, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()))
-				.getType() != HitResult.Type.MISS) {
+		if (Double.isNaN(best)) {
 			return null;
 		}
-		return new double[] {best + out.distanceTo(to), Math.max(0, best - octile(bx - H, by - H, bz - H))};
+		Vec3 a = new Vec3(origin.getX() + bx - H + 0.5, origin.getY() + by - H + 0.5, origin.getZ() + bz - H + 0.5);
+		double inGrid = Math.max(0, best - octile(bx - H, by - H, bz - H));
+		double len;
+		if (to.y < ground(to.x, to.z) - 1.0) {
+			// under a roof (or underground): only a straight way in
+			if (level.clip(new ClipContext(a, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()))
+					.getType() != HitResult.Type.MISS) {
+				return null;
+			}
+			len = a.distanceTo(to);
+		} else {
+			// open sky: the ground every 2 blocks between, and the upper hull of its profile from there to here
+			double run = Math.hypot(to.x - a.x, to.z - a.z);
+			int steps = Math.max(1, (int) Math.ceil(run / 2));
+			double[] hs = new double[steps + 1];
+			double[] hy = new double[steps + 1];
+			hy[0] = a.y;
+			int n = 1;
+			for (int i = 1; i <= steps; i++) {
+				double t = (double) i / steps;
+				double y = i == steps ? to.y : ground(a.x + (to.x - a.x) * t, a.z + (to.z - a.z) * t) + 0.25;
+				if (i < steps && y <= a.y + (to.y - a.y) * t) {
+					continue; // under the straight line: the string doesn't touch it
+				}
+				double s = run * t;
+				while (n >= 2 && (hs[n - 1] - hs[n - 2]) * (y - hy[n - 2]) - (hy[n - 1] - hy[n - 2]) * (s - hs[n - 2]) >= 0) {
+					n--;
+				}
+				hs[n] = s;
+				hy[n++] = y;
+			}
+			len = 0;
+			for (int i = 1; i < n; i++) {
+				len += Math.hypot(hs[i] - hs[i - 1], hy[i] - hy[i - 1]);
+			}
+		}
+		// the detour: inside the grid, then going by where it left it and over the hills, past the straight line
+		return new double[] {best + len, inGrid + Math.max(0, centre.distanceTo(a) + len - centre.distanceTo(to))};
+	}
+
+	/** The ground's height (top of the highest block that isn't leaves) at a column; where it isn't loaded, -infinity. */
+	private double ground(double x, double z) {
+		int bx = (int) Math.floor(x);
+		int bz = (int) Math.floor(z);
+		if (level.getChunkSource().getChunkNow(SectionPos.blockToSectionCoord(bx), SectionPos.blockToSectionCoord(bz)) == null) {
+			return Double.NEGATIVE_INFINITY;
+		}
+		return level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
 	}
 
 	/**
-	 * As {@link #path(AABB)}, on out to wherever the wave is heard ({@link #beyond}: past the grid, the rest of the way
-	 * is taken as a straight line, walled off if anything solid is in it). For telling players it went past.
+	 * As {@link #path(AABB)}, on out to wherever the wave is heard ({@link #beyond}: past the grid, over the ground
+	 * between). For a survival bomb's reach, and telling players it went past.
 	 */
 	public double pathFar(AABB box, Vec3 centre) {
 		double near = path(box);
@@ -364,6 +425,11 @@ public final class BlastField {
 	 * from {@link #origin} and their path and effective distances. For the shockwave's dust and the debug map.
 	 */
 	public List<float[]> floor(int stride, Vec3 centre) {
+		return floor(stride, centre, PlantedC4.BLAST_RADIUS);
+	}
+
+	/** As above, out to {@code reach} (the bomb's damage radius). */
+	public List<float[]> floor(int stride, Vec3 centre, double reach) {
 		List<float[]> out = new ArrayList<>();
 		if (done == null) {
 			return out;
@@ -372,19 +438,36 @@ public final class BlastField {
 			for (int z = H % stride; z < N; z += stride) {
 				for (int y = 1; y < N; y++) {
 					int cell = index(x, y, z);
-					if (done[cell] == UNSET || isOpenStatic(x, y - 1, z)) {
+					// (the floor as it stands: in the crater, open to the wave, the ground may not be dug)
+					if (done[cell] == UNSET || !openNow(x, y, z) || openNow(x, y - 1, z)) {
 						continue;
 					}
 					double p = done[cell] / SCALE;
 					Vec3 at = new Vec3(origin.getX() + x - H + 0.5, origin.getY() + y - H + 0.05, origin.getZ() + z - H + 0.5);
 					double eff = at.distanceTo(centre) + Math.max(0, p - octile(x - H, y - H, z - H)) * (1 + CORNER);
-					if (eff <= PlantedC4.BLAST_RADIUS) {
+					if (eff <= reach) {
 						out.add(new float[] {x - H, y - H, z - H, (float) p, (float) eff});
 					}
 				}
 			}
 		}
 		return out;
+	}
+
+	/** Whether a block is open as it stands now (the crater's blocks as they are, not as the wave sees them). */
+	private boolean openNow(int x, int y, int z) {
+		int wx = origin.getX() + x - H;
+		int wy = origin.getY() + y - H;
+		int wz = origin.getZ() + z - H;
+		if (crater == null || !crater.contains(wx, wy, wz)) {
+			return isOpenStatic(x, y, z);
+		}
+		if (wy < level.getMinY() || wy >= level.getMaxY()) {
+			return false;
+		}
+		m.set(wx, wy, wz);
+		BlockState s = level.getBlockState(m);
+		return s.isAir() || s.getCollisionShape(level, m).isEmpty();
 	}
 
 	/** Whether a block is open, looking it up if this pass hasn't (the floor scan reads blocks the pass didn't need). */
@@ -401,6 +484,6 @@ public final class BlastField {
 		}
 		m.set(wx, wy, wz);
 		BlockState s = level.getBlockState(m);
-		return s.isAir() || s.getCollisionShape(level, m).isEmpty();
+		return s.isAir() || s.getCollisionShape(level, m).isEmpty() || crater != null && Crater.destroys(s) && crater.contains(wx, wy, wz);
 	}
 }

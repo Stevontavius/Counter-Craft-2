@@ -144,7 +144,7 @@ public final class GrenadeTracer {
 	public static void submit(LevelRenderContext ctx) {
 		Minecraft mc = Minecraft.getInstance();
 		LocalPlayer p = mc.player;
-		if (!on || p == null || mc.level == null) {
+		if (!on || p == null || mc.level == null || dev.countercraft.client.shaders.CcShaders.shadowPass()) {
 			return;
 		}
 		float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
@@ -263,7 +263,7 @@ public final class GrenadeTracer {
 			return waits ? String.format("%.1f s, pops once it stops", age) : String.format("%.1f / %.1f s", age, GrenadeEntity.fuseSeconds(k));
 		}
 		String what = e.state() == GrenadeEntity.SMOKING ? "smoking" : e.state() == GrenadeEntity.BURNING ? "burning" : "decoying";
-		return String.format("%s, %.1f s left", what, Math.max(0, GrenadeEntity.effectSeconds(e.state()) - age));
+		return String.format("%s, %.1f s left", what, Math.max(0, e.effectSeconds() - age));
 	}
 
 	/** The panel's lines (null when off). */

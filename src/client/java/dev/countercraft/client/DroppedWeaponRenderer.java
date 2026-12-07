@@ -115,7 +115,7 @@ public final class DroppedWeaponRenderer extends ThrownItemRenderer<DroppedWeapo
 			if (part.vertexCount() == 0) {
 				continue;
 			}
-			collector.submitCustomGeometry(poseStack, RenderTypes.entityCutout(part.texture()),
+			collector.submitCustomGeometry(poseStack, dev.countercraft.client.gpu.MeshTypes.cutout(part.texture()),
 					(p, vc) -> FastMesh.emit(part.indices(), part.uv(), part.pos(), part.nrm(), part.vertexCount(), place, p, vc, light,
 							OverlayTexture.NO_OVERLAY, false));
 		}

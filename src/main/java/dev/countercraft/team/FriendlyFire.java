@@ -62,6 +62,21 @@ public final class FriendlyFire {
 		});
 	}
 
+	/**
+	 * Anti-grief ({@code sv_antigrief}, on by default): a player zeusing another player who's in the water (a shock that
+	 * always kills) is kicked from the server, not banned, and the other takes nothing. True when it kicked; then the shot
+	 * does no damage. Never for the host or operators, never in singleplayer.
+	 */
+	public static boolean zeusedInWater(net.minecraft.world.entity.LivingEntity shooter, ServerPlayer victim) {
+		if (!(shooter instanceof ServerPlayer attacker) || attacker == victim || !victim.isInWater() || ServerCvars.get("sv_antigrief") == 0
+				|| exempt(attacker)) {
+			return false;
+		}
+		CounterCraft.LOG.info("[countercraft] anti-grief: {} zeused {} in the water: kicked", attacker.getName().getString(), victim.getName().getString());
+		attacker.connection.disconnect(net.minecraft.network.chat.Component.literal("Kicked by anti-grief: you zeused a player in the water."));
+		return true;
+	}
+
 	/** Players these rules don't apply to: singleplayer and the world's host, operators. */
 	private static boolean exempt(ServerPlayer p) {
 		MinecraftServer server = p.level().getServer();

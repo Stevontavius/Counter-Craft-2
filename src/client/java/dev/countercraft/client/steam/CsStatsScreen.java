@@ -141,7 +141,7 @@ public final class CsStatsScreen extends StatsScreen {
 	}
 
 	private void load(String id) {
-		SteamGrabber.fetch(id).thenAccept(p -> minecraft.execute(() -> {
+		SteamGrabber.profile(id).thenAccept(p -> minecraft.execute(() -> {
 			profile = p;
 			rebuildWidgets(); // the HLTV link searches by name
 		})).exceptionally(t -> null);
@@ -237,10 +237,17 @@ public final class CsStatsScreen extends StatsScreen {
 		double wr = num(leetify, "winrate");
 		int cw = (w - 4 * 6) / 5;
 		int ch = 48;
-		stat(g, x, y, cw, ch, "PREMIER", premier > 0 ? String.format(Locale.ROOT, "%,d", premier) : "Unranked", premier > 0 ? premierColor(premier) : DIM,
-				"CS Rating", "Premier's CS Rating: the number CS2 shows next to your name in Premier. Coloured by its tier.", mouseX, mouseY);
-		stat(g, x + (cw + 6), y, cw, ch, "FACEIT", faceit > 0 ? "Level " + faceit : "-", 0xFFFF5500, faceit > 0 ? (int) num(ranks, "faceit_elo") + " Elo" : "No FACEIT games",
+		stat(g, x, y, cw, ch, "PREMIER", "", premier > 0 ? premierColor(premier) : DIM, premier > 0 ? "CS Rating" : "Unranked",
+				"Premier's CS Rating, on CS2's banner in its tier's colour (a new tier every 5,000).", mouseX, mouseY);
+		int bh = Math.min(17, Math.round((cw - 14) / (RankArt.bannerWidth(100) / 100f)));
+		RankArt.premier(g, font, x + 7, y + 16, bh, premier);
+		int faceitElo = (int) num(ranks, "faceit_elo");
+		stat(g, x + (cw + 6), y, cw, ch, "FACEIT", "", faceit > 0 ? RankArt.faceitColor(faceit) : DIM, faceit > 0 ? faceitElo + " Elo" : "No FACEIT games",
 				"Your FACEIT skill level (1 to 10) and Elo, if you play on FACEIT.", mouseX, mouseY);
+		RankArt.faceit(g, font, x + cw + 6 + 7, y + 15, 19, faceit);
+		if (faceit > 0) {
+			g.text(font, "Level " + faceit, x + cw + 6 + 7 + 23, y + 21, RankArt.faceitColor(faceit), true);
+		}
 		stat(g, x + 2 * (cw + 6), y, cw, ch, "LEETIFY RATING", String.format(Locale.ROOT, "%+.2f", lr), lr >= 0 ? GOOD : BAD, "0 is average",
 				"Leetify's rating: how much you help your team win rounds. 0 is an average player; above 0 is better.", mouseX, mouseY);
 		int wins = (int) Math.round(wr * matches);
@@ -377,27 +384,43 @@ public final class CsStatsScreen extends StatsScreen {
 	private int ranks(GuiGraphicsExtractor g, int x, int y, int w, int mouseX, int mouseY) {
 		JsonObject ranks = obj(leetify, "ranks");
 		JsonArray recent = recent();
-		// Premier and Wingman side by side
-		int half = (w - 12) / 2;
+		// Premier, FACEIT and Wingman across the top
+		int third = (w - 12) / 3;
 		int premier = (int) num(ranks, "premier");
-		boolean onP = over(mouseX, mouseY, x, y, half, 52);
-		CsUi.card(g, x, y, half, 52, CsUi.hover("rk-premier", onP), 0x66C0F4, false);
+		boolean onP = over(mouseX, mouseY, x, y, third, 52);
+		CsUi.card(g, x, y, third, 52, CsUi.hover("rk-premier", onP), premier > 0 ? premierColor(premier) & 0xFFFFFF : 0x66C0F4, false);
 		g.text(font, "PREMIER", x + 8, y + 7, DIM, false);
-		big(g, premier > 0 ? String.format(Locale.ROOT, "%,d", premier) : "Unranked", x + 8, y + 22, premier > 0 ? premierColor(premier) : DIM, 2f);
-		recordText(g, record(recent, 11), x + half - 8, y + 18);
+		RankArt.premier(g, font, x + 8, y + 19, 26, premier);
+		recordText(g, record(recent, 11), x + third - 8, y + 18);
 		if (onP) {
-			hint("Premier: CS2's main ranked mode, with one CS Rating for all maps. Record over your recent Premier games.");
+			hint("Premier: CS2's main ranked mode, with one CS Rating for all maps (its tier's colour every 5,000). Record over your recent Premier games.");
+		}
+		int faceit = (int) num(ranks, "faceit");
+		int fx = x + third + 6;
+		boolean onF = over(mouseX, mouseY, fx, y, third, 52);
+		CsUi.card(g, fx, y, third, 52, CsUi.hover("rk-faceit", onF), faceit > 0 ? RankArt.faceitColor(faceit) & 0xFFFFFF : 0xFF5500, false);
+		g.text(font, "FACEIT", fx + 8, y + 7, DIM, false);
+		RankArt.faceit(g, font, fx + 8, y + 18, 30, faceit);
+		if (faceit > 0) {
+			big(g, "Level " + faceit, fx + 44, y + 20, RankArt.faceitColor(faceit), 1.5f);
+			g.text(font, (int) num(ranks, "faceit_elo") + " Elo", fx + 44, y + 36, TEXT, true);
+		} else {
+			g.text(font, "No FACEIT games", fx + 44, y + 28, DIM, true);
+		}
+		if (onF) {
+			hint("FACEIT: its skill level, 1 to 10, from your Elo (level 10 from 2,001). The ring fills a tenth for each level.");
 		}
 		int wingman = (int) num(ranks, "wingman");
-		int wx = x + half + 12;
-		boolean onW = over(mouseX, mouseY, wx, y, half, 52);
-		CsUi.card(g, wx, y, half, 52, CsUi.hover("rk-wingman", onW), 0xEABE54, false);
+		int wx = x + 2 * (third + 6);
+		boolean onW = over(mouseX, mouseY, wx, y, third, 52);
+		CsUi.card(g, wx, y, third, 52, CsUi.hover("rk-wingman", onW), 0xEABE54, false);
 		g.text(font, "WINGMAN", wx + 8, y + 7, DIM, false);
 		badge(g, "wingman", wingman, wx + 8, y + 20, 1.5f);
-		g.text(font, SKILL_GROUPS[Math.max(0, Math.min(18, wingman))], wx + 72, y + 27, wingman > 0 ? 0xFFEABE54 : DIM, true);
-		recordText(g, record(recent, 7), wx + half - 8, y + 18);
+		g.text(font, font.plainSubstrByWidth(SKILL_GROUPS[Math.max(0, Math.min(18, wingman))], third - 80), wx + 72, y + 27,
+				wingman > 0 ? 0xFFEABE54 : DIM, true);
 		if (onW) {
-			hint("Wingman: 2 versus 2 on small maps, with its own skill group.");
+			hint("Wingman: 2 versus 2 on small maps, with its own skill group. Record over your recent Wingman games: "
+					+ String.join(" ", List.of(Integer.toString(record(recent, 7)[0]), "wins,", Integer.toString(record(recent, 7)[1]), "losses.")));
 		}
 		y += 64;
 		// Competitive: one card per map
@@ -838,9 +861,9 @@ public final class CsStatsScreen extends StatsScreen {
 		return m.isEmpty() ? map : Character.toUpperCase(m.charAt(0)) + m.substring(1).replace('_', ' ');
 	}
 
+	/** CS2's tier colour for a CS Rating (RankArt: rating_emblem.css's). */
 	private static int premierColor(int r) {
-		return r >= 30000 ? 0xFFFFD700 : r >= 25000 ? 0xFFEB4B4B : r >= 20000 ? 0xFFD32CE6 : r >= 15000 ? 0xFF8847FF : r >= 10000 ? 0xFF4B69FF : r >= 5000
-				? 0xFF5E98D9 : 0xFFB0C3D9;
+		return RankArt.premierColor(r);
 	}
 
 	private static JsonObject obj(JsonObject o, String k) {

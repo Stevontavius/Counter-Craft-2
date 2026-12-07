@@ -17,11 +17,14 @@ public final class BotPlayer extends ServerPlayer {
 	final String weapon;
 	final Vec3 home;
 	final float yaw;
+	/** The agent it was asked to be (empty: a random one). */
+	final String agent;
 	/** Ticks since it died (it comes back after {@link TestBots}' respawn delay; in hardcore it leaves then). */
 	int deathWait;
 
-	BotPlayer(MinecraftServer server, ServerLevel level, GameProfile profile, String team, String weapon, Vec3 home, float yaw) {
+	BotPlayer(MinecraftServer server, ServerLevel level, GameProfile profile, String team, String weapon, Vec3 home, float yaw, String agent) {
 		super(server, level, profile, ClientInformation.createDefault());
+		this.agent = agent;
 		this.team = team;
 		this.weapon = weapon;
 		this.home = home;

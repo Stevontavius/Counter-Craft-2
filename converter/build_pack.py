@@ -49,7 +49,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 VRF = ROOT / "tools" / "vrf" / "Source2Viewer-CLI.exe"
 PACK = "CounterCraft-CS2-Assets"
-RELEASE = "BETA 1.3.1"
+RELEASE = "BETA 1.4"
 OPTIONAL = ("skins", "gloves", "musickits")
 MANIFEST = "cc2-manifest.json"
 MANIFEST_FORMAT = 1
@@ -60,18 +60,22 @@ STEPS = {
     "cosmetics": ("Cosmetics catalog", 1, False),
     "base": ("Weapons, sounds, HUD", 1, True),
     # the mod's weapons.json, made here so none of Valve's data ships with the mod. 2: reload / silencer timing from the
-    # clips' events (weapons.CHANGED: an update patches the pack's table)
-    "weapontable": ("Weapon table", 2, False),
+    # clips' events; 3: pistol muzzle flash sizes from their first-person control point (weapons.CHANGED: an update
+    # patches the pack's table)
+    "weapontable": ("Weapon table", 3, False),
     # what's added after a release's main steps, small enough to rerun in place: the C4 (model, clips, sounds), the
-    # announcer's bomb lines. 2: the C4's model and clips; 3: its skeleton for agents' hands
-    "extras": ("Extra sounds", 5, False),
+    # announcer's bomb lines. 2: the C4's model and clips; 3: its skeleton for agents' hands; 7: CS2's bullet holes;
+    # 8: knife scuffs, the snipers' smoke trail, the rare and held inspects (viewmodels/*.cvx), female hurt sounds;
+    # 9: CS2's blood (blood.py) and its decals; 13: the team intro's gestures (agents/intro_clips.bin) and sting;
+    # 14: the announcer's round wins and the hostage sounds
+    "extras": ("Extra sounds", 14, False),
     "agents": ("Agents", 1, False),
     "ragdoll": ("Ragdolls", 1, False),
     "eyes": ("Agent eyes", 1, False),
     "deathcam": ("Death cam", 1, False),
     "maps": ("Map art", 1, False),
     "legacy": ("Legacy weapon models", 1, False),
-    "skins": ("Weapon finishes", 3, False),  # 3: Damascus Steel knives at CS2's pattern size (skins.CHANGED: an update rebakes those)
+    "skins": ("Weapon finishes", 5, False),  # 3: Damascus Steel knives at CS2's pattern size; 4: solid colours and overlays, measured on CS2's images (skins.CHANGED: an update rebakes those); 5: pattern scale, coverage, overlays (every finish)
     "gloves": ("Glove finishes", 2, False),
     "musickits": ("Music kits", 1, False),
     "vmmaps": ("Shading maps", 1, False),

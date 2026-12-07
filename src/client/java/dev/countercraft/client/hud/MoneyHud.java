@@ -56,15 +56,16 @@ public final class MoneyHud {
 			String d = (delta > 0 ? "+$" : "-$") + Math.abs(delta);
 			CsUi.text(g, d, x + w + 20 * k, y + 4 * k, 20, h, a << 24 | (delta > 0 ? 0x7ED37E : 0xE05050), -1);
 		}
-		hotbarHint(g, x, y + 40 * k, k, h, CsInventory.active(p));
-		HudSpace.mark(HudSpace.Panel.MONEY, 18 * k, GunKeys.CS_MODE.isUnbound() ? y + 30 * k : y + 58 * k);
+		// (Minecraft Retakes: CS2's weapons only, nothing to switch to)
+		boolean hint = !GunKeys.CS_MODE.isUnbound() && !dev.countercraft.client.retakes.RetakesClient.inMatch();
+		if (hint) {
+			hotbarHint(g, x, y + 40 * k, k, h, CsInventory.active(p));
+		}
+		HudSpace.mark(HudSpace.Panel.MONEY, 18 * k, hint ? y + 58 * k : y + 30 * k);
 	}
 
-	/** "Press [Left Alt] to switch to [Minecraft] Hotbar", under the money (hidden while the key is unbound). */
+	/** "Press [Left Alt] to switch to [Minecraft] Hotbar", under the money. */
 	private static void hotbarHint(GuiGraphicsExtractor g, float x, float y, float k, int h, boolean cs) {
-		if (GunKeys.CS_MODE.isUnbound()) {
-			return;
-		}
 		String key = GunKeys.CS_MODE.getTranslatedKeyMessage().getString();
 		String next = cs ? "Minecraft" : "CS Weapons";
 		String[] parts = {"Press ", key, " to switch to ", next, " Hotbar"};

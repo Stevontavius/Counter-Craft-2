@@ -284,6 +284,9 @@ public final class Achievements {
 		if (hostile && (flags & KillFeedPayload.F_IMPACT) != 0) {
 			award(killer, "bonk");
 		}
+		if (victim instanceof net.minecraft.world.entity.monster.Ghast && "inferno".equals(weapon)) {
+			award(killer, "ghostbusters"); // a molotov burst on it (a Ghast is immune to any other fire)
+		}
 		if (Combat.fullyFlashed(killer)) {
 			award(killer, "blind_luck");
 		}

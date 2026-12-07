@@ -74,6 +74,12 @@ public final class GunKeys {
 	/** Grenade tracer (debug): the predicted flight while the pin is pulled, and thrown grenades' trails. Unbound. */
 	public static final KeyMapping GRENADE_TRACER = KeyMappingHelper.registerKeyMapping(
 			new KeyMapping("key.countercraft.grenade_tracer", InputConstants.Type.KEYBOARD, InputConstants.UNKNOWN.getValue(), CATEGORY));
+	/** C4 debug: planted bombs' blast maps, rings and panel (BlastDebug). Unbound. */
+	public static final KeyMapping BLAST_DEBUG = KeyMappingHelper.registerKeyMapping(
+			new KeyMapping("key.countercraft.blast_debug", InputConstants.Type.KEYBOARD, InputConstants.UNKNOWN.getValue(), CATEGORY));
+	/** Movement debug: speed, its graph and the movement's state (MovementDebug). Unbound. */
+	public static final KeyMapping MOVEMENT_DEBUG = KeyMappingHelper.registerKeyMapping(
+			new KeyMapping("key.countercraft.movement_debug", InputConstants.Type.KEYBOARD, InputConstants.UNKNOWN.getValue(), CATEGORY));
 	/** CS2 switchhands: the viewmodel to the other hand (cl_righthand). */
 	public static final KeyMapping SWITCH_HANDS = KeyMappingHelper.registerKeyMapping(
 			new KeyMapping("key.countercraft.switch_hands", InputConstants.Type.KEYBOARD, InputConstants.KEY_H, CATEGORY));

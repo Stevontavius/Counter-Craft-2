@@ -11,7 +11,10 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** A challenge advancement completed: the server-wide MVP ({@link dev.countercraft.Mvp}). */
+/**
+ * A challenge advancement completed: the server-wide MVP ({@link dev.countercraft.Mvp}). In Minecraft Retakes nothing is
+ * awarded at all (user's call: no advancements or challenges there).
+ */
 @Mixin(PlayerAdvancements.class)
 abstract class PlayerAdvancementsMixin {
 	@Shadow
@@ -22,6 +25,13 @@ abstract class PlayerAdvancementsMixin {
 
 	@Shadow
 	public abstract net.minecraft.advancements.AdvancementProgress getOrStartProgress(AdvancementHolder holder);
+
+	@Inject(method = "award", at = @At("HEAD"), cancellable = true)
+	private void countercraft$retakes(final AdvancementHolder holder, final String criterion, final CallbackInfoReturnable<Boolean> cir) {
+		if (dev.countercraft.CounterCraft.retakes(player.level())) {
+			cir.setReturnValue(false);
+		}
+	}
 
 	@Inject(method = "award", at = @At("HEAD"))
 	private void countercraft$before(final AdvancementHolder holder, final String criterion, final CallbackInfoReturnable<Boolean> cir) {

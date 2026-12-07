@@ -61,7 +61,7 @@ public class GrenadeItem extends Item implements CsWeapon {
 	 * trace, so it never starts inside a wall), plus 1.25 x the thrower's velocity. Then the throw animation plays out
 	 * and the next grenade is drawn; the last one leaves the inventory unless sv_infinite_ammo is set.
 	 */
-	public void throwGrenade(ServerPlayer player, ItemStack stack, ThrowPayload t) {
+	public void throwGrenade(ServerPlayer player, ItemStack stack, ThrowPayload t, boolean inHand) {
 		ServerLevel level = player.level();
 		float s = Math.max(0f, Math.min(1f, t.strength()));
 		Vec3 dir = GrenadePhysics.direction(GrenadePhysics.throwPitch(Math.max(-90f, Math.min(90f, t.pitch()))), t.yaw());
@@ -88,9 +88,14 @@ public class GrenadeItem extends Item implements CsWeapon {
 			level.playSound(null, player.getX(), player.getEyeY(), player.getZ(), SoundEvent.createVariableRangeEvent(CounterCraft.id(snd)),
 					SoundSource.PLAYERS, 1f, 1f);
 		}
-		// the throw animation started 0.1 s before this packet; after it the next grenade is drawn (or the last weapon)
+		// the throw animation started 0.1 s before this packet; after it the next grenade is drawn (or the last weapon).
+		// (Thrown as the player switched away: the weapon they switched to is theirs already, nothing more to do)
 		long animTicks = Math.max(0, Math.round((def.throwSeconds(s) - 0.1f) * 20f));
-		if (ServerCvars.keepGrenades()) {
+		if (!inHand) {
+			if (!ServerCvars.keepGrenades()) {
+				stack.shrink(1);
+			}
+		} else if (ServerCvars.keepGrenades()) {
 			Deploy.lock(player, animTicks + Math.round(def.deploy() * 20f));
 		} else {
 			stack.shrink(1);

@@ -7,7 +7,8 @@
 // the light there, most where it's seen edge-on (its rim); and where the front meets the world it bends the light of
 // every surface it's passing over, in a rippling band. A faint pale shimmer rides on both. It fades as it spreads. And it
 // leaves the air it went through a little foggier: a grey haze in the sphere it has swept, by how far each line of sight
-// runs through it (so it's hazier looking across it than near you), settling over the next half minute.
+// runs through it (so it's hazier looking across it than near you), settling over the next half minute (its colour the
+// dimension's: ShockwaveFx.Air). A survival bomb's also sets the sky burning once it has reached you.
 
 uniform sampler2D InSampler;
 uniform sampler2D DepthSampler;
@@ -16,8 +17,11 @@ layout(std140) uniform WaveInfo {
     mat4 InvViewProj;   // NDC to a camera-relative position
     vec4 Centre;        // xyz: the bomb, camera-relative; w: the front's radius (blocks)
     vec4 Params;        // x: strength (fading as it spreads), y: 1 when depth runs 0..1, z: seconds since it went off, w: band width
-    vec4 Screen;        // xy: the bomb on screen (texture coordinates; the middle when it's behind you), z: width / height
-    vec4 Fog;           // x: the dust's density (per block), y: the radius it has reached, z: the light where you are
+    vec4 Screen;        // xy: the bomb on screen (texture coordinates; the middle when it's behind you), z: width / height,
+                        // w: the dust Minecraft's own sky colour already carries (the sky's average where you are)
+    vec4 Fog;           // x: the dust's density (per block), y: the radius it has reached, z: the light where you are,
+                        // w: how far a survival bomb's sky burns (0..1, once its front has reached you)
+    vec4 Dust;          // rgb: the dust's colour, lit as where you are and glowing with the fire (ShockwaveFx.Tint.dust)
 };
 
 layout(location = 0) in vec2 texCoord;
@@ -71,7 +75,11 @@ void main() {
         float q = sqrt(ddisc);
         float len = max(0.0, min(b + q, scene) - max(b - q, 0.0));
         float haze = 1.0 - exp(-Fog.x * len);
-        col = mix(col, vec3(0.60, 0.60, 0.62) * Fog.z, haze);
+        // the sky already has its average dust (and its orange) from Minecraft's sky colour: just this direction's rest
+        if (sky) {
+            haze = max(0.0, (haze - Screen.w) / max(1e-3, 1.0 - Screen.w));
+        }
+        col = mix(col, Dust.rgb, haze);
     }
     fragColor = vec4(col, 1.0);
 }

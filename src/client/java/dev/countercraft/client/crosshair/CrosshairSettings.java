@@ -19,10 +19,10 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.network.chat.Component;
 
 /**
- * CS2's crosshair settings (the 2025 crosshair update: 10 styles, pixel sizes at a reference screen height, RGBA
+ * CS2's crosshair settings (the Rush Hour update, 2026-09-22: 10 styles, pixel sizes at a reference screen height, RGBA
  * colours for crosshair and outline). Names, ranges and defaults are CS2's own (settings_crosshair.xml and
  * `help <cvar>` in CS2's console). Saved to config/countercraft_crosshair.json; every cvar is also a chat command
- * (e.g. {@code /cl_crosshair_gap 2}). Unknown default: cl_crosshairstyle (CS2 prints none) -> Static Cross.
+ * (e.g. {@code /cl_crosshair_gap 2}). cl_crosshairstyle's default is CS2's new one, 7 (Dynamic Quad).
  */
 public final class CrosshairSettings {
 	/** One cvar: name, CS2 default, min, max, integer-valued. */
@@ -32,7 +32,7 @@ public final class CrosshairSettings {
 	public static final Map<String, Cvar> CVARS = new LinkedHashMap<>();
 
 	static {
-		add("cl_crosshairstyle", 4, 0, 9, true);
+		add("cl_crosshairstyle", 7, 0, 9, true);
 		add("cl_crosshair_thickness", 2, 0, 32, true);
 		add("cl_crosshair_length", 8, 0, 255, true);
 		add("cl_crosshair_gap", 4, -3840, 3840, true); // negative gaps: CS2 30/09/2026 update (+-3840, a 16-bit field in codes)

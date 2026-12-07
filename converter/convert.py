@@ -11,6 +11,7 @@ usage: uv run convert.py --cs2 "D:\\...\\Counter-Strike Global Offensive" [--out
 """
 from paths import EXTRACT
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -60,7 +61,9 @@ class Cs2:
     def export(self, vpk_path, sub, *extra):
         """Decompile one or more VPK paths into cache/sub (a folder). Skips if already there."""
         out = self.cache / sub
-        marker = out / (".done-" + re.sub(r"[^\w]+", "_", vpk_path + " ".join(extra))[:150])
+        key = re.sub(r"[^\w]+", "_", vpk_path + " ".join(extra))
+        # (a long list keeps a hash of all of it: two lists alike in their first 150 characters aren't the same export)
+        marker = out / (".done-" + (key if len(key) <= 150 else key[:140] + hashlib.sha1(key.encode()).hexdigest()[:10]))
         if not marker.exists():
             out.mkdir(parents=True, exist_ok=True)
             # A filter matching exactly one file makes VRF treat -o as a file name, so always add a never-matching
@@ -273,9 +276,9 @@ def bake_clip(clip_glb_path, arms: Skeleton, gun: Skeleton, skeleton_name, atts=
     clip = Clip(g)
     node_of = {g.node_name(i): i for i in range(len(g.j["nodes"]))}
     parents = g.parents()
-    skels = [i for i in range(len(g.j["nodes"])) if g.node_name(i).endswith(".vnmskel") and "characters/viewmodel" not in g.node_name(i)]
+    skels = {k: i for k, i in g.skeletons().items() if k != "viewmodel"}
     # the gun's own skeleton, or (shared default clips) whatever weapon skeleton the clip carries
-    wroot = next((i for i in skels if g.node_name(i).endswith(skeleton_name)), skels[0] if skels else None)
+    wroot = skels.get(skeleton_name.removesuffix(".vnmskel"), next(iter(skels.values()), None))
     if wroot is None:
         raise RuntimeError(f"no weapon skeleton in {clip_glb_path}")
 
@@ -383,7 +386,8 @@ def write_icon(src: Path, dst: Path):
 ARMS_MODEL = "agents/models/shared/arms/glove_fullfinger/glove_fullfinger.vmdl_c"
 ARMS_MESH = "viewmodel"
 
-# viewmodel clip roles: (role, name prefixes in priority order, substrings that disqualify a clip)
+# viewmodel clip roles: (role, name prefixes in priority order, substrings that disqualify a clip; CS2's 2026-11 update
+# gave every gun a reload_silent_ clip, which sorted ahead of some guns' own reload)
 ROLE_RULES = [
     ("draw", ("draw_silenced_", "draw_"), ("draw2", "_lgcy", "lookat")),
     ("idle", ("idle_", "idle1_"), ("slide_back", "leftempty", "leftrightempty", "from_activity", "_lgcy", "ironsight")),
@@ -391,8 +395,8 @@ ROLE_RULES = [
     ("shoot", ("shoot_right1_", "shoot1_"), ("_lgcy", "ironsight")),
     ("shoot_alt", ("shoot_left1_", "shoot_alt1_"), ()),
     ("shoot_empty", ("shoot_empty_",), ()),
-    ("reload", ("reload_",), ("empty", "reload2", "_lgcy")),
-    ("reload_empty", ("reload_empty_", "empty_reload_"), ("reload2",)),
+    ("reload", ("reload_",), ("empty", "reload2", "_lgcy", "_silent")),
+    ("reload_empty", ("reload_empty_", "empty_reload_"), ("reload2", "_silent")),
     ("inspect", ("lookat01_",), ("_draw", "transfix", "_lgcy")),
     ("silencer_on", ("silencer_attach_",), ()),
     ("silencer_off", ("silencer_detach_",), ()),
@@ -474,9 +478,11 @@ def convert_gun(g, cs2, assets, arms_glb, arms_dir, arms_skel, add_sound, gltf_f
     # meshes: arm model bones first, then gun model bones (VRF exports joints in model-bone order)
     parts = []
     lens = scope_lens(gun_glb, choose_mesh(gun_glb)) if g.get("ironsight") else None
-    for owner, glb, src_dir, sub, offset in (
-            ("arms", arms_glb, arms_dir, ARMS_MESH, 0),
-            ("gun", gun_glb, gdir, choose_mesh(gun_glb), len(arms_skel.names))):
+    meshes = [("arms", arms_glb, arms_dir, ARMS_MESH, 0), ("gun", gun_glb, gdir, choose_mesh(gun_glb), len(arms_skel.names))]
+    # the C4's screen: its own mesh, on CS:GO's digit sheet (the client moves it down a row per key the plant presses)
+    meshes += [("gun", gun_glb, gdir, n, len(arms_skel.names)) for n in (m.get("name", "") for m in gun_glb.j["meshes"])
+               if g.get("kind") == "c4" and n.endswith(".c4_screen")]
+    for owner, glb, src_dir, sub, offset in meshes:
         for mat, img, pos, nrm, uv, jnt, wgt, idx in mesh_parts(glb, sub):
             tex_name = f"viewmodel/{gun_id if owner == 'gun' else 'arms'}_{mat}"
             src = next(src_dir.rglob(img), None) if img else None
@@ -550,6 +556,66 @@ def convert_gun(g, cs2, assets, arms_glb, arms_dir, arms_skel, add_sound, gltf_f
     log(f"  wrote viewmodels/{gun_id}.cvm ({out.stat().st_size // 1024} KiB, {len(parts)} parts, attachments {[n for n, _, _ in atts]})")
     if g.get("kind") in ("grenade", "c4"):
         write_thrown(gun_id, gun_glb, gun_skel, assets)  # the C4's: the planted bomb
+
+
+# CS2's other inspects, beside the viewmodel's own (convert_gun's "inspect", lookat01): the rare ones (lookat02, lookat03).
+# (Its lookat0N_transfix clips aren't held loops: past their first second they're the inspect itself. A held inspect
+# loops part of the inspect in the mod.)
+EXTRA_INSPECTS = (("inspect2", "lookat02_"), ("inspect3", "lookat03_"))
+
+
+def write_extra_inspects(guns, cs2, assets, arms_skel, add_sound, log):
+    """Each weapon's EXTRA_INSPECTS clips as viewmodels/<gun>.cvx ("CVX1", then the clips as in its .cvm, baked the
+    same way): only those clips are exported, so an update needn't rebuild the viewmodels."""
+    listed = [ln.split(" CRC:")[0].strip() for ln in cs2._run("-l", "-f", "animation/anims/viewmodel/").splitlines() if " CRC:" in ln]
+    done = 0
+    for g in guns:
+        a = g.get("_asset") or {}
+        prefix = a.get("clipDir")
+        if not prefix or not a.get("model"):
+            continue
+        names = [f[len(prefix):-len(".vnmclip_c")] for f in listed
+                 if f.startswith(prefix) and f.endswith(".vnmclip_c") and "/" not in f[len(prefix):] and "+" not in f]
+        picks = {}
+        for role, pre in EXTRA_INSPECTS:
+            cands = sorted(n for n in names if n.startswith(pre) and "_lgcy" not in n and "_draw" not in n and "transfix" not in n)
+            if cands:
+                picks[role] = cands[0]
+        if not picks:
+            continue
+        gun_skel = parse_model_dump(cs2.data_block(a["model"], g["id"] + "_model"))
+        atts = sorted(model_attachments(cs2, a["model"]).items(), key=lambda kv: ATTACHMENTS.index(kv[0]))
+        atts = [(n, parent, local) for n, (parent, local) in atts]
+        clips = []
+        for role, name in picks.items():
+            d = cs2.export(prefix + name + ".vnmclip_c", "anim_extra", "--gltf_export_format", "glb", "--gltf_export_animations")
+            glb = d / (prefix + name + ".glb")
+            if not glb.exists():
+                glb = next(d.rglob(name + ".glb"), None)
+            if glb is None:
+                log(f"  ! no glb for {prefix}{name}")
+                continue
+            duration, mats = bake_clip(glb, arms_skel, gun_skel, a["skeleton"], atts)
+            dump = cs2.data_block(prefix + name + ".vnmclip_c", f"{prefix.rstrip('/').split('/')[-1]}__{name}.clip")
+            clips.append((role, duration, mats, [(t, add_sound(e)) for t, e in clip_sound_events(dump, duration)]))
+        if not clips:
+            continue
+        out = assets / "viewmodels" / f"{g['id']}.cvx"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "wb") as f:
+            f.write(b"CVX1")
+            f.write(struct.pack("<i", len(clips)))
+            for role, duration, mats, events in clips:
+                wstr(f, role)
+                f.write(struct.pack("<ffi", duration, FPS, len(mats)))
+                f.write(np.ascontiguousarray(mats, "<f4").tobytes())
+                f.write(struct.pack("<i", len(events)))
+                for t, sid in events:
+                    f.write(struct.pack("<f", t))
+                    wstr(f, f"{NS}:{sid}")
+        done += 1
+        log(f"  {g['id']}: " + ", ".join(f"{r} {d:.2f}s" for r, d, _, _ in clips))
+    log(f"extra inspects: {done} weapons")
 
 
 def write_glove_arms(cs2, assets, arms_skel, cat, log):
@@ -887,6 +953,7 @@ FX_TEXTURES = {
 
 def convert_fx_textures(cs2, assets):
     """Additive textures: colour premultiplied by alpha (the mod draws them with additive blending)."""
+    import blood
     n = 0
     for vtex, outs in FX_TEXTURES.items():
         d = cs2.export(vtex, "fxtex")
@@ -899,7 +966,7 @@ def convert_fx_textures(cs2, assets):
                 if src is None:
                     log(f"  ! no fx texture {src_name} in {vtex}")
                     continue
-                im = np.asarray(Image.open(src).convert("RGBA")).astype(np.float32)
+                im = np.asarray(blood.sheet_frame(src)).astype(np.float32)
                 rgb = im[..., :3] * (im[..., 3:4] / 255.0)
                 out = np.concatenate([rgb, np.full(im.shape[:2] + (1,), 255.0)], -1).clip(0, 255).astype(np.uint8)
                 dst = assets / "textures" / (dst_pat.format(i // 8 if "smoke" in dst_pat else i) if i is not None else dst_pat)
@@ -926,8 +993,16 @@ EXTRA_EVENTS = ("c4.initiate", "c4.plant", "C4.PlantSound", "C4.PlantSound_10sec
 # CS2's July 2026 shockwave debris, after its crack (shockwave_sounds): CS2 plays it at 0.1 under its hit, too quiet
 # on its own in Minecraft
 EXTRA_LOUDER = {"c4.shockwave.debris": 0.45}
+# CS2's Zeus death yelps (game_sounds_player.vsndevts): a male agent's, a female's
+ZEUS_YELPS = ("Player.DeathTaser", "Player.DeathTaser_F")
+# CS2's fall damage grunt for an agent with a female voice (Player.DamageFall is the male one)
+PLAYER_EXTRA = ("Player.DamageFall.Fem",)
 EXTRA_FILES = {"announcer.bombpl": "sounds/vo/announcer/cs2_classic/bombpl.vsnd",
                "announcer.bombdef": "sounds/vo/announcer/cs2_classic/bombdef.vsnd"}
+# Minecraft Retakes: the announcer's round wins, and CS2's hostage sounds (game_sounds_hostage.vsndevts)
+RETAKES_ANNOUNCER = {"announcer.ctwin": "sounds/vo/announcer/cs2_classic/ctwin.vsnd",
+                     "announcer.terwin": "sounds/vo/announcer/cs2_classic/terwin.vsnd"}
+HOSTAGE_EVENTS = ("Hostage.PickUp", "Hostage.Drop", "Hostage.CutFreeWithDefuser", "Hostage.CutFreeWithoutDefuser")
 
 
 def shockwave_sounds(cs2, assets, ffmpeg, sounds_json, log):
@@ -1179,6 +1254,33 @@ def main():
             write_extras(assets, add_sound, log, convert_c4, vsndevts_text)
             shockwave_sounds(cs2, assets, args.ffmpeg, sounds_json, log)
             bomb_icons(cs2, assets, log)
+            # BETA 1.4: the Zeus's yelps (a male / female agent shocked) and the T's planting line in every voice
+            import voice
+            add_player = voice.soundevents(cs2, "soundevents/game_sounds_player.vsndevts", add_sound)
+            for ev in ZEUS_YELPS + PLAYER_EXTRA:
+                if not add_player(ev):
+                    log(f"  ! no sound event {ev}")
+            voice.add_concepts(cs2, assets, add_sound, log)
+            # BETA 1.4: CS2's bullet holes (CC2 Options > Video > Bullet Holes); the rare and held inspects
+            import decals
+            decals.convert(cs2, assets, log)
+            # 9: CS2's blood when a player is hit (fx/blood.json, textures/fx/blood/; its decals are decals.json's blood groups)
+            import blood
+            blood.convert(cs2, assets, log)
+            write_extra_inspects(weapons.load() + melee + grenades + [weapons.c4_entry()], cs2, assets, arms_skel, add_sound, log)
+            # 13: Minecraft Retakes' team intro: CS2's lineup gestures (agents/intro_clips.bin) and its sting
+            sys.path.insert(0, str(HERE / "agent"))
+            import agent
+            agent.intro_clips(cs2, assets / "agents", log)
+            if not voice.soundevents(cs2, "soundevents/game_sounds_ui.vsndevts", add_sound)("UIPanorama.TeamIntro"):
+                log("  ! no sound event UIPanorama.TeamIntro")
+            # 14: Minecraft Retakes' rounds: the announcer's round wins, CS2's hostage sounds (pick up, put down, cut free)
+            for sid, vsnd in RETAKES_ANNOUNCER.items():
+                add_sound(sid, [vsnd], 1.0)
+            add_hostage = voice.soundevents(cs2, "soundevents/vo/game_sounds_hostage.vsndevts", add_sound)
+            for ev in HOSTAGE_EVENTS:
+                if not add_hostage(ev):
+                    log(f"  ! no sound event {ev}")
         if "arms" in args.step:
             write_agent_arms(cs2, assets, arms_skel)
         guns = []

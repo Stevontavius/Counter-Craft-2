@@ -79,7 +79,7 @@ public final class MusicKit {
 			menu = track("mainmenu");
 			chooseTeam = track("chooseteam");
 		}
-		if (mc.gui.screen() instanceof TeamSelectScreen) {
+		if (mc.gui.screen() instanceof TeamSelectScreen || mc.gui.screen() instanceof dev.countercraft.client.retakes.RetakesSetupScreen) {
 			return chooseTeam;
 		}
 		return mc.player == null ? menu : null;

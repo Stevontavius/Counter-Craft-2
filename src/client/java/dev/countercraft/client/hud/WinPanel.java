@@ -131,11 +131,11 @@ public final class WinPanel {
 	/**
 	 * CS2's MVP strip under the banner (hudwinpanel MVP_section): 640 x 90 px, 16 px below it, the team's fill fading out
 	 * toward both ends; the MVP's avatar (72 px), the reason on a tag in the accent colour (18 px, black), their name
-	 * (28 px) and music kit (12 px, "name ♪") in the accent colour. It opens sideways with the banner (0.25 s, ease-in-
-	 * out) and its white flash fades after 0.25 s.
+	 * (28 px) and music kit (12 px, "name ♪") in the accent colour, the kit's thumbnail on the face's corner (not CS2's
+	 * default kit's). It opens sideways with the banner (0.25 s, ease-in-out) and its white flash fades after 0.25 s.
 	 */
 	public static void mvp(GuiGraphicsExtractor g, int width, int height, double t, net.minecraft.world.entity.player.PlayerSkin skin, String reason,
-			String name, String kit, int accent, int fill, float alpha) {
+			String name, String kit, String kitId, int accent, int fill, float alpha) {
 		if (t < 0 || alpha <= 0f) {
 			return;
 		}
@@ -171,6 +171,13 @@ public final class WinPanel {
 			if (skin != null && a > 0.5f) {
 				net.minecraft.client.gui.components.PlayerFaceExtractor.extractRenderState(g, skin, Math.round(left), Math.round(ay), Math.round(av));
 			}
+			var thumb = kitThumb(kitId);
+			if (thumb != null && a > 0.5f) {
+				// the kit's cover over the face's bottom right corner, half the face wide
+				float tw = av * 0.5f;
+				float th = tw * 198 / 256f;
+				CsUi.image(g, thumb, left + av - tw + 4 * k, ay + av - th + 4 * k, tw, th, 256, 198, fade(0xFFFFFFFF, a));
+			}
 			float dx = left + av + 8 * k;
 			float dy = y + (h - (21 + 38 + (kitLine.isEmpty() ? 0 : 16)) * k) / 2;
 			g.fill((int) dx, (int) dy, (int) (dx + rw), (int) (dy + 21 * k), col);
@@ -184,6 +191,15 @@ public final class WinPanel {
 		if (white > 0) {
 			g.fill((int) x0, (int) y, (int) (x0 + bw), (int) (y + h), (int) (white * alpha * 255) << 24 | 0xFFFFFF);
 		}
+	}
+
+	/** The music kit's thumbnail (the asset pack's loadout image), or null: CS2's default kit, or one the pack lacks. */
+	private static net.minecraft.resources.Identifier kitThumb(String kitId) {
+		if (kitId == null || kitId.isEmpty() || kitId.equals(dev.countercraft.client.loadout.LoadoutConfig.DEFAULT_MUSIC_KIT)) {
+			return null;
+		}
+		var id = dev.countercraft.CounterCraft.id("textures/gui/cosmetics/" + kitId + ".png");
+		return net.minecraft.client.Minecraft.getInstance().getResourceManager().getResource(id).isPresent() ? id : null;
 	}
 
 	/**

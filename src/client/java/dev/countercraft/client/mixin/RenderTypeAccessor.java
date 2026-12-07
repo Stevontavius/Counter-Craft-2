@@ -10,4 +10,10 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 public interface RenderTypeAccessor {
 	@Accessor("state")
 	RenderSetup countercraft$state();
+
+	/** A new render type (MeshTypes' triangle twin of entityCutout). */
+	@org.spongepowered.asm.mixin.gen.Invoker("create")
+	static RenderType countercraft$create(String name, RenderSetup setup) {
+		throw new AssertionError();
+	}
 }

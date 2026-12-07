@@ -41,6 +41,15 @@ public final class CsPlayerMovement {
 	private static double duckOld;
 	private static boolean wasOnGround = true;
 	private static boolean jumpHeld;
+	/**
+	 * The mouse wheel's jump presses (MovementSettings' Jump: CS2's bind mwheeldown +jump): when each notch came
+	 * (System.nanoTime), oldest first, kept a moment so the tick after them can sort them out.
+	 */
+	private static final java.util.concurrent.ConcurrentLinkedDeque<Long> WHEEL = new java.util.concurrent.ConcurrentLinkedDeque<>();
+	/** Notches older than this (s) are gone, whatever happened. */
+	private static final double WHEEL_KEEP = 0.25;
+	/** When the wheel event Minecraft is handling came in (SdlWheelMixin: SDL's stamp, as System.nanoTime), or 0. */
+	private static long wheelEventNanos;
 	/** CS2's stamina as of the last jump or landing, and when that was (CsMove.stamina). */
 	private static double stamina;
 	private static double staminaAt = Double.NEGATIVE_INFINITY;
@@ -73,6 +82,42 @@ public final class CsPlayerMovement {
 	}
 
 	/** CS movement handles this player now (land, alive, not flying / swimming / climbing / riding). */
+	/**
+	 * A mouse wheel notch while the wheel jumps: a fresh jump press on the next movement tick (each notch its own, as each
+	 * of CS2's +jump is, so scrolling as you land bunny hops). It's CS2 movement's alone: Minecraft's own jump (a double
+	 * tap to fly in creative) never sees it.
+	 */
+	public static void scrollJump() {
+		WHEEL.addLast(wheelEventNanos != 0 ? wheelEventNanos : System.nanoTime());
+		while (WHEEL.size() > 64) {
+			WHEEL.pollFirst();
+		}
+	}
+
+	/**
+	 * The wheel notch this tick jumps on, or 0: on the ground, the first from BHOP_EARLY before the landing showed on (or
+	 * since standing). Each is timed by itself, so a notch around the landing is a bunny hop that keeps its speed
+	 * (CsMove.bhopKeeps), as a well-timed press of Space is. In the air they wait for the landing; one from earlier in
+	 * the hop is spent, so it can't jump late (slowed) ahead of the notch after it.
+	 */
+	private static long wheelPress(boolean onGround) {
+		long now = System.nanoTime();
+		long from = landNanos - (long) (CsMove.BHOP_EARLY * 1e9);
+		Long n;
+		while ((n = WHEEL.peekFirst()) != null) {
+			if ((now - n) / 1e9 > WHEEL_KEEP || onGround && n < from) {
+				WHEEL.pollFirst(); // old, or from earlier in the hop
+				continue;
+			}
+			if (!onGround) {
+				return 0; // waits for the landing
+			}
+			WHEEL.pollFirst();
+			return n;
+		}
+		return 0;
+	}
+
 	public static boolean handles(LocalPlayer p) {
 		return MovementSettings.enabled && p.isAlive() && !p.isSpectator() && !p.getAbilities().flying && !p.isFallFlying()
 				&& !p.isPassenger() && !p.isInWater() && !p.isInLava() && !p.isSwimming();
@@ -128,6 +173,11 @@ public final class CsPlayerMovement {
 		return CsMove.RUN_SPEED;
 	}
 
+	/** The wheel event being handled came in at this System.nanoTime (0: none, or done). */
+	public static void wheelEvent(long nanos) {
+		wheelEventNanos = nanos;
+	}
+
 	/** The jump key went down (JumpPressMixin). */
 	public static void jumpKeyDown(long nanos) {
 		jumpKeyNanos = nanos;
@@ -155,7 +205,11 @@ public final class CsPlayerMovement {
 		}
 		Input in = p.input.keyPresses;
 		boolean jumpDown = in.jump();
-		boolean jumpPressed = jumpDown && !jumpHeld;
+		long wheel = wheelPress(p.onGround());
+		if (wheel != 0) {
+			jumpKeyNanos = wheel; // the notch is the press (the landing-speed check times it)
+		}
+		boolean jumpPressed = jumpDown && !jumpHeld || wheel != 0;
 		jumpHeld = jumpDown;
 		boolean wantJump = jumpPressed || (jumpDown && CsMove.autoBhop);
 		tickNanos = System.nanoTime();
@@ -163,6 +217,13 @@ public final class CsPlayerMovement {
 		double side = (in.right() ? 1 : 0) - (in.left() ? 1 : 0);
 		boolean walking = MovementKeys.WALK.isDown();
 		boolean crouching = in.shift() || p.isCrouching(); // stays down under a low ceiling, like Minecraft's pose
+		if (dev.countercraft.client.retakes.RetakesClient.frozen()) {
+			// Minecraft Retakes' freeze time: CS2 holds everyone still (looking about and buying go on)
+			fwd = 0;
+			side = 0;
+			jumpPressed = false;
+			wantJump = false;
+		}
 		if (dev.countercraft.client.GunClient.plantProgress() >= 0f) {
 			// planting the C4: held still and crouched (the camera comes down with it). The server's speed modifier
 			// can't do it here: CS movement leaves Counter-Craft's own modifiers out (its speeds are the weapons')
@@ -173,6 +234,10 @@ public final class CsPlayerMovement {
 			crouching = true;
 		}
 		double maxSpeed = maxSpeed(p);
+		if (p.getPassengers().stream().anyMatch(e -> e instanceof net.minecraft.world.entity.npc.villager.Villager)) {
+			// carrying a Minecraft Retakes hostage: CS2's sv_cs_player_speed_has_hostage 200 at most
+			maxSpeed = Math.min(maxSpeed, CsMove.RUN_SPEED * dev.countercraft.retakes.Hostages.CARRY_SPEED);
+		}
 		float yaw = (float) Math.toRadians(p.getYRot());
 		effects(p);
 
@@ -182,8 +247,12 @@ public final class CsPlayerMovement {
 		while (carry >= CsMove.TICK - 1e-9) {
 			carry -= CsMove.TICK;
 			ladderRelease = Math.max(0, ladderRelease - CsMove.TICK);
-			boolean jumped = p.onClimbable() && ladderRelease <= 0 ? ladder(p, CsMove.TICK, jumpPressed, jumpDown, fwd, side)
+			boolean onLadder = p.onClimbable() && ladderRelease <= 0;
+			boolean jumped = onLadder ? ladder(p, CsMove.TICK, jumpPressed, jumpDown, fwd, side)
 					: step(p, CsMove.TICK, wantJump, jumpPressed, fwd, side, walking, crouching, maxSpeed, yaw);
+			if (MovementDebug.on()) {
+				MovementDebug.step(p, vel, p.onGround(), jumped, onLadder, maxSpeed * speedScale, staminaNow(), duck, landSpeed);
+			}
 			if (jumped) {
 				jumpPressed = false;
 				wantJump = jumpDown && CsMove.autoBhop; // one press, one jump
@@ -425,14 +494,16 @@ public final class CsPlayerMovement {
 
 		boolean jumped = false;
 		if (onGround && wantJump) {
-			// CS2's stamina: a jump right after landing (or jumping) is weaker, recovering over ~0.25 s
+			// CS2's stamina (2026, measured) also makes a jump right after landing lower; Counter-Craft 2 keeps every jump
+			// at full height (a hop must still clear a block) and leaves the penalty to speed: the landing slow-down below
+			// and the speed cap in the air
 			double s = staminaNow();
-			double mul = Math.max(0.0, 1.0 - s / 100.0);
-			// a press right after the landing showed (auto bunny hopping: on the landing itself) leaves with the speed it
+			double mul = 1.0;
+			// a press around the landing as it showed (auto bunny hopping: on the landing itself) leaves with the speed it
 			// landed with, whatever the ground did while the press waited for its tick; any other jump takes the landing
 			// slow-down with it
 			double since = fresh && CsMove.autoBhop ? 0 : pressed ? (jumpKeyNanos - landNanos) / 1e9 : -1;
-			if (since >= 0 && since <= CsMove.BHOP_TIME_WINDOW) {
+			if (CsMove.bhopKeeps(since)) {
 				double h = Math.hypot(vel.x, vel.z);
 				if (h > 1e-6 && stash > h) {
 					vel = new Vec3(vel.x * stash / h, vel.y, vel.z * stash / h);
@@ -444,12 +515,13 @@ public final class CsPlayerMovement {
 				CounterCraft.LOG.info("[countercraft] mv jump pressed {} ms after landing, stamina {}", String.format("%.1f", since * 1000),
 						String.format("%.1f", s));
 			}
-			stamina = Math.min(CsMove.staminaMax, s + CsMove.jumpStamina());
+			stamina = Math.min(CsMove.staminaMax, Math.max(s, CsMove.jumpStamina()));
 			staminaAt = clock;
 			double h = Math.hypot(vel.x, vel.z);
 			double limit = CsMove.BHOP_SPEED_CAP * maxSpeed * speedScale;
 			Vec3 hv = !CsMove.enableBhop && h > limit ? new Vec3(vel.x * limit / h, 0, vel.z * limit / h) : new Vec3(vel.x, 0, vel.z);
-			vel = new Vec3(hv.x, CsMove.JUMP_TAKEOFF * mul * jumpScale, hv.z);
+			vel = new Vec3(hv.x, CsMove.jumpTakeoff() * mul * jumpScale, hv.z);
+			MovementDebug.jump(since, CsMove.bhopKeeps(since), Math.hypot(hv.x, hv.z));
 			lastJumpMul = mul;
 			onGround = false;
 			jumped = true;
@@ -490,7 +562,7 @@ public final class CsPlayerMovement {
 		// move: exact free fall within the step (Source's half-step gravity), collisions by Minecraft. Levitation instead
 		// eases the vertical speed towards its rise, as Minecraft's does (a fifth of the way each 1/20 s), with no gravity
 		double vy0 = vel.y;
-		double g = levitation >= 0 ? 0 : CsMove.GRAVITY * gravityScale;
+		double g = levitation >= 0 ? 0 : CsMove.gravity * gravityScale;
 		if (levitation >= 0) {
 			vel = new Vec3(vel.x, vel.y + (levitation - vel.y) * (1 - Math.pow(0.8, dt * 20)), vel.z);
 		}
@@ -540,7 +612,7 @@ public final class CsPlayerMovement {
 			landNanos = tickNanos + 50_000_000L;
 			stash = Math.hypot(vel.x, vel.z);
 			fresh = true;
-			stamina = Math.min(CsMove.staminaMax, staminaNow() + CsMove.landStamina(landSpeed));
+			stamina = Math.min(CsMove.staminaMax, Math.max(staminaNow(), CsMove.landStamina(landSpeed)));
 			staminaAt = clock;
 			landedThisTick = true;
 			if (landSpeed > CsMove.LAND_PUNCH_MIN_SPEED) {
@@ -598,11 +670,11 @@ public final class CsPlayerMovement {
 	/** Source friction: speed drops by max(speed, sv_stopspeed) x sv_friction x dt. */
 	/**
 	 * CS2's landing slow-down: with stamina left, the horizontal speed is held to (1 - 2 x stamina / 100) of the running
-	 * speed (measured running; walking and crouching aren't, so their own caps aren't cut).
+	 * speed, never below STAMINA_SPEED_MIN of it (measured running; walking and crouching aren't, so their own caps aren't cut).
 	 */
 	private static void staminaCap(double cap, double s) {
 		if (s > 0) {
-			double limit = cap * Math.max(0, 1 - CsMove.STAMINA_SPEED * s / 100);
+			double limit = cap * Math.max(CsMove.STAMINA_SPEED_MIN, 1 - CsMove.STAMINA_SPEED * s / 100);
 			double h = Math.hypot(vel.x, vel.z);
 			if (h > limit) {
 				vel = new Vec3(vel.x * limit / h, vel.y, vel.z * limit / h);

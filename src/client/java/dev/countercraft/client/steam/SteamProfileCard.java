@@ -64,7 +64,7 @@ public final class SteamProfileCard {
 		hours = -1;
 		avatarReady = false;
 		Minecraft mc = Minecraft.getInstance();
-		SteamGrabber.fetch(id).thenAccept(p -> mc.execute(() -> {
+		SteamGrabber.profile(id).thenAccept(p -> mc.execute(() -> {
 			if (!id.equals(loadedFor)) {
 				return;
 			}

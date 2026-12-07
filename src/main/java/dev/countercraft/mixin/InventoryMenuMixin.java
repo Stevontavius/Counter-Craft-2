@@ -15,8 +15,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * The player's inventory menu gets the 8 CS slots (primary, pistol, knife, 4 grenades, Zeus) as a column left of the
- * inventory, after vanilla's 46 slots. Shift-click moves between them and the inventory.
+ * The player's inventory menu gets the 9 CS slots (primary, pistol, knife, 4 grenades, Zeus, C4) as a column left of
+ * the inventory, after vanilla's 46 slots (the knife's hidden). Shift-click moves between them and the inventory.
  */
 @Mixin(InventoryMenu.class)
 abstract class InventoryMenuMixin extends AbstractCraftingMenu {

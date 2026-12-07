@@ -21,19 +21,28 @@ import com.mojang.blaze3d.platform.InputConstants;
  * CS2's buy menu (panorama buymenu.xml / buymenu.css): the player's agent posed full screen through CS2's buy menu camera
  * (holding the hovered weapon, CS2's buy menu clips), the 950 px panel on the left with the money bar and five columns
  * (Equipment, Pistols, Mid-Tier, Rifles, Grenades; 18/18/22/24/18 %) of 90 px item buttons (key, name, icon,
- * price), the hovered item's info box, and the nav bar. Keys like CS2: a number picks a column, then a number buys.
+ * price), the hovered item's info box, and Back / Refund All in the menus' header (CsUi.header, as on the team select and
+ * loadout screens; CS2 has them in a nav bar along the bottom). Keys like CS2: a number picks a column, then a number buys.
  * Columns come from the current team's loadout ({@link LoadoutConfig}), weapons named with your equipped finish. The money
  * bar shows your cash ({@link dev.countercraft.team.Economy}; creative mode: free buy); what you can't afford is dimmed
  * with its price in red. CS2's sell back (Refunds): what you bought this round and haven't used shows "Refund" and its
- * price back; right-click it to refund it, or "Refund All" (sellbackall, Delete) in the nav bar. Rebuy / Autobuy and the
+ * price back; right-click it to refund it, or "Refund All" (sellbackall, Delete) in the header. Rebuy / Autobuy and the
  * ground weapons list aren't there yet. Counter-Craft's own: the nade kit at the end of the grenades, and grenades' raid
- * (wartime) prices ({@link dev.countercraft.team.Buying}).
+ * (wartime) prices ({@link dev.countercraft.team.Buying}). Minecraft Retakes adds a second tab, Minecraft Items (Usable
+ * Items, Special Items: {@link dev.countercraft.retakes.McItems}), shown with Minecraft's own item icons; Tab switches.
  */
 public final class BuyMenuScreen extends Screen {
 	private static final String[] TITLES = {"EQUIPMENT", "PISTOLS", "MID-TIER", "RIFLES", "GRENADES"};
 	private static final float[] WIDTHS = {0.18f, 0.18f, 0.22f, 0.24f, 0.18f};
+	private static final String[] TABS = {"CS2 ITEMS", "MINECRAFT ITEMS"};
+	private static final String[] MC_TITLES = {"USABLE ITEMS", "SPECIAL ITEMS"};
+	private static final float[] MC_WIDTHS = {0.5f, 0.5f};
 
 	private final List<List<String>> columns = new ArrayList<>();
+	/** Minecraft Retakes' Minecraft Items tab (empty elsewhere), its items' icons, and the tab shown. */
+	private final List<List<String>> mcColumns = new ArrayList<>();
+	private final java.util.Map<String, net.minecraft.world.item.ItemStack> mcIcons = new java.util.HashMap<>();
+	private int tab;
 	private final String team;
 	private int category = -1;
 	private String hovered;
@@ -48,8 +57,8 @@ public final class BuyMenuScreen extends Screen {
 		team = mc.player == null ? Teams.T : Teams.of(mc.player);
 		List<String> equipment = new ArrayList<>();
 		for (Loadouts.Fixed f : Loadouts.EQUIPMENT) {
-			// the defuse kit: CTs, only with the C4 test on (/beta test_c4 1)
-			if (f.teams().contains(team) && (!f.item().equals("item_defuser") || mc.player != null && dev.countercraft.team.CsInventory.c4Test(mc.player))) {
+			// (Minecraft Retakes: no defuse kit for a Terrorist, as CS2)
+			if (f.teams().contains(team) && !(f.item().equals("item_defuser") && Teams.T.equals(team) && dev.countercraft.client.retakes.RetakesClient.inMatch())) {
 				equipment.add(f.item());
 			}
 		}
@@ -68,6 +77,16 @@ public final class BuyMenuScreen extends Screen {
 		}
 		grenades.add(dev.countercraft.team.Buying.NADE_KIT);
 		columns.add(grenades);
+		if (dev.countercraft.client.retakes.RetakesClient.inMatch() && mc.level != null) {
+			List<String> usable = new ArrayList<>();
+			List<String> special = new ArrayList<>();
+			for (var o : dev.countercraft.retakes.McItems.OFFERS) {
+				(o.special() ? special : usable).add(o.id());
+				mcIcons.put(o.id(), dev.countercraft.retakes.McItems.stack(o, mc.level.registryAccess()));
+			}
+			mcColumns.add(usable);
+			mcColumns.add(special);
+		}
 		// what the agent may be shown holding (and with which finish): load it in the background now, not on hover
 		for (List<String> c : columns) {
 			for (String item : c) {
@@ -124,13 +143,46 @@ public final class BuyMenuScreen extends Screen {
 		return (180 + 38 + 4) * k();
 	}
 
+	/** The tab's columns, their titles and widths. */
+	private List<List<String>> cols() {
+		return tab == 1 ? mcColumns : columns;
+	}
+
+	private String[] titles() {
+		return tab == 1 ? MC_TITLES : TITLES;
+	}
+
 	/** Column i's box: x, width. */
 	private float[] column(int i) {
+		float[] widths = tab == 1 ? MC_WIDTHS : WIDTHS;
 		float x = left();
 		for (int c = 0; c < i; c++) {
-			x += WIDTHS[c] * 950 * k();
+			x += widths[c] * 950 * k();
 		}
-		return new float[] {x, WIDTHS[i] * 950 * k()};
+		return new float[] {x, widths[i] * 950 * k()};
+	}
+
+	/** The tabs' buttons (Minecraft Retakes only), over the money bar: x, y, w, h. */
+	private float[][] tabButtons() {
+		float k = k();
+		float x = left();
+		float[][] out = new float[TABS.length][];
+		for (int i = 0; i < TABS.length; i++) {
+			float w = 32 * k + CsUi.textWidth(TABS[i], 18, height);
+			out[i] = new float[] {x, 130 * k, w, 40 * k};
+			x += w + 10 * k;
+		}
+		return out;
+	}
+
+	private void switchTab(int to) {
+		if (!mcColumns.isEmpty() && to != tab) {
+			tab = to;
+			category = -1;
+			if (minecraft.player != null) {
+				minecraft.player.playSound(SoundEvents.UI_BUTTON_CLICK.value(), 0.3f, 1.2f);
+			}
+		}
 	}
 
 	/** Item j of column i: x, y, w, h. */
@@ -151,16 +203,16 @@ public final class BuyMenuScreen extends Screen {
 		int rgb = tc & 0xFFFFFF;
 		int dimCol = 0x66000000 | rgb;
 		hovered = null;
-		for (int i = 0; i < columns.size(); i++) {
-			for (int j = 0; j < columns.get(i).size(); j++) {
+		for (int i = 0; i < cols().size(); i++) {
+			for (int j = 0; j < cols().get(i).size(); j++) {
 				float[] b = button(i, j);
 				if (CsUi.inside(mouseX, mouseY, b[0], b[1], b[2], b[3])) {
-					hovered = columns.get(i).get(j);
+					hovered = cols().get(i).get(j);
 				}
 			}
 		}
-		// CS2: black at 95 %, then the agent through cam_buymenu over the whole screen
-		g.fill(0, 0, width, height, 0xF2000000);
+		// the menus' backdrop (CS2: black at 95 %), then the agent through cam_buymenu over the whole screen
+		CsUi.backdrop(g, width, height);
 		String gun = agentGun();
 		if (!gun.equals(shown)) {
 			shown = gun;
@@ -171,6 +223,16 @@ public final class BuyMenuScreen extends Screen {
 				null, net.minecraft.world.item.ItemStack.EMPTY, null, dev.countercraft.client.agent.AgentClient.gloveFor(team));
 
 		float x0 = left();
+		CsUi.header(g, "BUY MENU", width, k, height);
+		if (!mcColumns.isEmpty()) {
+			float[][] tabs = tabButtons();
+			for (int i = 0; i < tabs.length; i++) {
+				boolean hover = CsUi.inside(mouseX, mouseY, tabs[i][0], tabs[i][1], tabs[i][2], tabs[i][3]);
+				CsUi.button(g, tabs[i], null, TABS[i], CsUi.hover("buytab:" + i, hover && i != tab), rgb, i == tab, true, k, height);
+			}
+			float[] last = tabs[tabs.length - 1];
+			CsUi.text(g, "[TAB]", last[0] + last[2] + 10 * k, last[1] + 13 * k, 12, height, dimCol, -1);
+		}
 		// money / info bar
 		CsUi.panel(g, x0, 180 * k, 950 * k, 38 * k);
 		g.fill((int) x0, (int) ((180 + 38) * k) - 2, (int) (x0 + 950 * k), (int) ((180 + 38) * k), 0x80000000 | rgb);
@@ -197,26 +259,30 @@ public final class BuyMenuScreen extends Screen {
 		// body
 		float top = bodyTop();
 		int rows = 0;
-		for (List<String> c : columns) {
+		for (List<String> c : cols()) {
 			rows = Math.max(rows, c.size());
 		}
 		float bodyH = (15 + 43 + rows * 100 + 10) * k; // as tall as the longest column
 		CsUi.panel(g, x0, top, 950 * k, bodyH);
-		for (int i = 0; i < columns.size(); i++) {
+		// every column title at one size: the largest that fits them all (each centred in what its number leaves)
+		float titleSize = 28;
+		for (int i = 0; i < cols().size(); i++) {
+			titleSize = Math.min(titleSize, CsUi.fitSize(titles()[i], column(i)[1] - 2 * 34 * k, 28, height));
+		}
+		for (int i = 0; i < cols().size(); i++) {
 			float[] col = column(i);
 			boolean dim = category >= 0 && category != i;
 			int white = dim ? dimCol : tc;
 			if (category < 0) {
-				CsUi.text(g, Integer.toString(i + 1), col[0] + 15 * k, top + 20 * k, 18, height, dimCol, -1);
+				// the key, on the title's baseline
+				CsUi.text(g, Integer.toString(i + 1), col[0] + 15 * k, top + 15 * k + (titleSize - 16) * k * 7 / 9, 16, height, dimCol, -1);
 			}
-			// the title centred in what the number leaves, shrunk to fit the column
-			float titleW = col[1] - 2 * 34 * k;
-			CsUi.text(g, TITLES[i], col[0] + col[1] / 2, top + 15 * k, CsUi.fitSize(TITLES[i], titleW, 28, height), height, white, 0);
+			CsUi.text(g, titles()[i], col[0] + col[1] / 2, top + 15 * k, titleSize, height, white, 0);
 			// a short team-coloured rule under the column title
 			float ruleW = 36 * k;
 			g.fill((int) (col[0] + col[1] / 2 - ruleW / 2), (int) (top + 47 * k), (int) (col[0] + col[1] / 2 + ruleW / 2), (int) (top + 47 * k) + Math.max(1,
 					Math.round(2 * k)), (dim ? 0x40000000 : 0xC0000000) | rgb);
-			List<String> items = columns.get(i);
+			List<String> items = cols().get(i);
 			for (int j = 0; j < items.size(); j++) {
 				String item = items.get(j);
 				float[] b = button(i, j);
@@ -235,9 +301,9 @@ public final class BuyMenuScreen extends Screen {
 				int textCol = owned ? 0xFF6E6E6E : dim || !afford ? dimCol : hover ? tc : 0xD8000000 | rgb;
 				CsUi.text(g, Integer.toString(j + 1), b[0] + 10 * k, b[1] + 6 * k, 14, height, dim || !(category == i) ? dimCol : tc, -1);
 				float nameW = b[2] - 34 * k;
-				// long names shrink to fit (down to 10 px) before anything is cut
+				// long names shrink to fit (down to 9 px) before anything is cut
 				String name = CsUi.name(item);
-				float nameSize = Math.max(10f, CsUi.fitSize(name, nameW, 14, height));
+				float nameSize = Math.max(9f, CsUi.fitSize(name, nameW, 14, height));
 				CsUi.text(g, CsUi.fit(name, nameW, nameSize, height), b[0] + b[2] - 10 * k, b[1] + 6 * k, nameSize, height, textCol, 1);
 				dev.countercraft.client.skins.Skins.Skin fin = item.startsWith("weapon_") ? finish(Loadouts.modId(item)) : null;
 				if (fin != null) {
@@ -246,6 +312,11 @@ public final class BuyMenuScreen extends Screen {
 				}
 				if (item.equals(dev.countercraft.team.Buying.NADE_KIT)) {
 					kitIcons(g, b, textCol);
+				} else if (mcIcons.containsKey(item)) {
+					// Minecraft's own icon (it has no CS2 one)
+					float size = b[3] * 0.55f;
+					dev.countercraft.client.hud.VitalsHud.item(g, mcIcons.get(item), b[0] + (b[2] - size) / 2, b[1] + (b[3] - size) / 2, size,
+							owned || dim || !afford ? 0.4f : 1f);
 				} else {
 					CsUi.iconIn(g, item, b[0], b[1] + (fin != null ? 6 * k : 0), b[2], b[3], 0.45f, textCol);
 				}
@@ -285,6 +356,9 @@ public final class BuyMenuScreen extends Screen {
 				CsUi.text(g, back > 0 ? "Right-click to refund: +$" + back : "Right-click to refund", ix + 10 * k, iy + 64 * k, 14, height, 0xFFDCB45A, -1);
 			} else if (!afford) {
 				CsUi.text(g, "Insufficient funds", ix + 10 * k, iy + 64 * k, 14, height, 0xFFE05050, -1);
+			} else if (dev.countercraft.retakes.McItems.offer(hovered) != null) {
+				CsUi.text(g, CsUi.fit(dev.countercraft.retakes.McItems.offer(hovered).note(), 330 * k, 12, height), ix + 10 * k, iy + 64 * k, 12, height,
+						0xBF000000 | rgb, -1);
 			} else if (hovered.equals(dev.countercraft.team.Buying.NADE_KIT) && minecraft.player != null) {
 				var kit = dev.countercraft.team.Buying.kit(minecraft.player);
 				StringBuilder what = new StringBuilder();
@@ -295,21 +369,25 @@ public final class BuyMenuScreen extends Screen {
 						ix + 10 * k, iy + 64 * k, 12, height, 0xBF000000 | rgb, -1);
 			}
 		}
-		// nav bar
-		float navY = height - 56 * k;
-		g.fill(0, (int) navY, width, (int) navY + 1, 0x0DFFFFFF);
-		boolean backHover = mouseY >= navY && mouseX >= width - 200 * k;
-		CsUi.text(g, "BACK", width - 40 * k, navY + 16 * k, 24, height, backHover ? tc : 0xBF000000 | rgb, 1);
-		// CS2's BuyMenu_Sellbackall: "[key] Refund All"
-		String all = refundAllLabel();
-		boolean allHover = mouseY >= navY && mouseX >= 40 * k && mouseX < 40 * k + CsUi.textWidth(all, 18, height);
+		// the header's buttons: Back, and CS2's BuyMenu_Sellbackall ("[key] Refund All")
+		float[][] nav = navButtons();
 		boolean anyBack = anyRefund();
-		CsUi.text(g, all, 40 * k, navY + 20 * k, 18, height, !anyBack ? 0x40000000 | rgb : allHover ? tc : 0xBF000000 | rgb, -1);
+		for (int i = 0; i < nav.length; i++) {
+			boolean hover = CsUi.inside(mouseX, mouseY, nav[i][0], nav[i][1], nav[i][2], nav[i][3]);
+			CsUi.button(g, nav[i], i == 0 ? BACK_ICON : null, navLabels()[i], CsUi.hover("buynav:" + i, hover), rgb, false, i == 0 || anyBack, k, height);
+		}
 		super.extractRenderState(g, mouseX, mouseY, delta);
 	}
 
-	private static String refundAllLabel() {
-		return "[" + dev.countercraft.client.GunKeys.SELL_BACK_ALL.getTranslatedKeyMessage().getString().toUpperCase() + "] REFUND ALL";
+	private static final net.minecraft.resources.Identifier BACK_ICON = dev.countercraft.CounterCraft.id("textures/gui/icons/cancel.png");
+
+	private static String[] navLabels() {
+		return new String[] {"BACK", "[" + dev.countercraft.client.GunKeys.SELL_BACK_ALL.getTranslatedKeyMessage().getString().toUpperCase() + "] REFUND ALL"};
+	}
+
+	/** The header's buttons, from the right: Back, Refund All. */
+	private float[][] navButtons() {
+		return CsUi.headerButtons(navLabels(), new net.minecraft.resources.Identifier[] {BACK_ICON, null}, width, k(), height);
 	}
 
 	/** The weapon the agent holds: the hovered gun, else the gun in hand, else the first rifle. */
@@ -352,6 +430,10 @@ public final class BuyMenuScreen extends Screen {
 
 	/** What this item costs you now (Kevlar + Helmet with full kevlar: just the helmet, like CS2; grenades: wartime, the kit). */
 	private int price(String item) {
+		var mc = dev.countercraft.retakes.McItems.offer(item);
+		if (mc != null) {
+			return mc.price();
+		}
 		if (minecraft.player != null && (item.equals(dev.countercraft.team.Buying.NADE_KIT)
 				|| dev.countercraft.CounterCraft.GRENADES.containsKey(Loadouts.modId(item)))) {
 			return dev.countercraft.team.Buying.price(minecraft.player, item);
@@ -405,6 +487,10 @@ public final class BuyMenuScreen extends Screen {
 		if (p != null && item.equals(dev.countercraft.team.Buying.NADE_KIT)) {
 			return dev.countercraft.team.Buying.kit(p).isEmpty();
 		}
+		var mc = dev.countercraft.retakes.McItems.offer(item);
+		if (p != null && mc != null) {
+			return dev.countercraft.retakes.McItems.full(p, mc); // (as many as it may be carried)
+		}
 		if (p == null || !item.startsWith("weapon_")) {
 			return false;
 		}
@@ -442,34 +528,45 @@ public final class BuyMenuScreen extends Screen {
 	@Override
 	public boolean mouseClicked(MouseButtonEvent e, boolean doubleClick) {
 		if (e.button() == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_RIGHT) {
-			for (int i = 0; i < columns.size(); i++) {
-				for (int j = 0; j < columns.get(i).size(); j++) {
+			for (int i = 0; i < cols().size(); i++) {
+				for (int j = 0; j < cols().get(i).size(); j++) {
 					float[] b = button(i, j);
-					if (CsUi.inside(e.x(), e.y(), b[0], b[1], b[2], b[3]) && refund(columns.get(i).get(j)) >= 0) {
-						sellBack(columns.get(i).get(j));
+					if (CsUi.inside(e.x(), e.y(), b[0], b[1], b[2], b[3]) && refund(cols().get(i).get(j)) >= 0) {
+						sellBack(cols().get(i).get(j));
 						return true;
 					}
 				}
 			}
-		}
-		if (e.button() == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT && e.y() >= height - 56 * k() && e.x() >= 40 * k()
-				&& e.x() < 40 * k() + CsUi.textWidth(refundAllLabel(), 18, height) && anyRefund()) {
-			sellBack(dev.countercraft.team.Refunds.ALL);
-			return true;
 		}
 		if (e.button() == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT) {
-			for (int i = 0; i < columns.size(); i++) {
-				for (int j = 0; j < columns.get(i).size(); j++) {
-					float[] b = button(i, j);
-					if (CsUi.inside(e.x(), e.y(), b[0], b[1], b[2], b[3])) {
-						buy(columns.get(i).get(j));
+			float[][] nav = navButtons();
+			if (CsUi.inside(e.x(), e.y(), nav[0][0], nav[0][1], nav[0][2], nav[0][3])) {
+				onClose();
+				return true;
+			}
+			if (CsUi.inside(e.x(), e.y(), nav[1][0], nav[1][1], nav[1][2], nav[1][3])) {
+				if (anyRefund()) {
+					sellBack(dev.countercraft.team.Refunds.ALL);
+				}
+				return true;
+			}
+			if (!mcColumns.isEmpty()) {
+				float[][] tabs = tabButtons();
+				for (int i = 0; i < tabs.length; i++) {
+					if (CsUi.inside(e.x(), e.y(), tabs[i][0], tabs[i][1], tabs[i][2], tabs[i][3])) {
+						switchTab(i);
 						return true;
 					}
 				}
 			}
-			if (e.y() >= height - 56 * k() && e.x() >= width - 200 * k()) {
-				onClose();
-				return true;
+			for (int i = 0; i < cols().size(); i++) {
+				for (int j = 0; j < cols().get(i).size(); j++) {
+					float[] b = button(i, j);
+					if (CsUi.inside(e.x(), e.y(), b[0], b[1], b[2], b[3])) {
+						buy(cols().get(i).get(j));
+						return true;
+					}
+				}
 			}
 		}
 		return super.mouseClicked(e, doubleClick);
@@ -481,13 +578,17 @@ public final class BuyMenuScreen extends Screen {
 		if (key >= InputConstants.KEY_1 && key <= InputConstants.KEY_9) {
 			int n = key - InputConstants.KEY_1;
 			if (category < 0) {
-				if (n < columns.size()) {
+				if (n < cols().size()) {
 					category = n;
 				}
-			} else if (n < columns.get(category).size()) {
-				buy(columns.get(category).get(n));
+			} else if (n < cols().get(category).size()) {
+				buy(cols().get(category).get(n));
 				category = -1;
 			}
+			return true;
+		}
+		if (key == InputConstants.KEY_TAB && !mcColumns.isEmpty()) {
+			switchTab(1 - tab);
 			return true;
 		}
 		if (key == InputConstants.KEY_BACKSPACE && category >= 0) {

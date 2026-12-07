@@ -24,7 +24,7 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * Dev: -Dcountercraft.grenadeTest=true runs the 1.3 grenade-vs-mob rules once the first player has joined, on an obsidian
- * platform 40 blocks above them, and logs "[countercraft] selftest name: PASS / FAIL ..." for each. The platform is
+ * platform above them, 40 blocks under the build limit, and logs "[countercraft] selftest name: PASS / FAIL ..." for each. The platform is
  * cleared afterwards. Never on unless that property is set.
  */
 public final class GrenadeSelfTest {
@@ -98,6 +98,19 @@ public final class GrenadeSelfTest {
 		SPAWNED.clear();
 	}
 
+	/**
+	 * Everything the tests build in, emptied (blocks and creatures): the platform, the pads out to 50, the crater's cube
+	 * and the far ridge. Before (what an earlier run left: they can be in the blast's way) and after.
+	 */
+	private static void clearSite(ServerLevel level) {
+		fill(level, c.offset(-R - 4, -8, -R - 4), c.offset(76, 8, 52), Blocks.AIR.defaultBlockState());
+		for (Entity e : level.getEntities((Entity) null, new AABB(Vec3.atLowerCornerOf(c.offset(-R - 4, -8, -R - 4)), Vec3.atLowerCornerOf(c.offset(77, 9, 53))),
+				e -> !(e instanceof Player))) {
+			e.discard();
+		}
+		SPAWNED.clear();
+	}
+
 	private static void fill(ServerLevel level, BlockPos a, BlockPos b, net.minecraft.world.level.block.state.BlockState st) {
 		for (BlockPos p : BlockPos.betweenClosed(a, b)) {
 			level.setBlock(p, st, 2);
@@ -108,13 +121,30 @@ public final class GrenadeSelfTest {
 	private static void step(ServerPlayer p, ServerLevel level) {
 		switch (tick) {
 			case 40 -> {
-				c = p.blockPosition().offset(0, 40, 0);
-				// the C4 test off, as a world starts (it takes any C4 left over from an earlier run)
-				dev.countercraft.command.BetaCommand.setC4Test(level.getServer(), false);
-				// the defuse kit: not for sale with the C4 test off, even to a CT
-				p.setAttached(dev.countercraft.team.Teams.TEAM, dev.countercraft.team.Teams.CT);
-				dev.countercraft.team.Buying.buy(p, "item_defuser");
-				KEEP[7] = Combat.hasDefuser(p);
+				// above the player, high in open sky (40 under the build limit), wherever a run left them: the C4's far
+				// reach needs open air all round
+				c = p.blockPosition().atY(level.getMaxY() - 40);
+				// creative, not flying (as a run that flew the player about may have left them), on a pad 40 under the arena
+				// (wherever a run left them: further than 128 blocks from the player, the tests' mobs would despawn)
+				p.setGameMode(net.minecraft.world.level.GameType.CREATIVE);
+				p.getAbilities().flying = false;
+				p.onUpdateAbilities();
+				BlockPos stand = c.below(40);
+				fill(level, stand.offset(-1, -1, -1), stand.offset(1, -1, 1), Blocks.OBSIDIAN.defaultBlockState());
+				fill(level, stand.offset(-1, 0, -1), stand.offset(1, 2, 1), Blocks.AIR.defaultBlockState());
+				tp(level, p, stand.getX() + 0.5, stand.getY(), stand.getZ() + 0.5, 0f);
+				// a Minecraft Retakes world (the C4 at its own blast, no crater); no defuse kit (one a run left: it's saved),
+				// nothing carried but the knife (what another run gave the player skews the prices and the throws)
+				level.getGameRules().set(CounterCraft.RETAKES, true, level.getServer());
+				Combat.takeDefuser(p);
+				p.getInventory().clearContent();
+				for (int i = 0; i < dev.countercraft.team.CsInventory.SIZE; i++) {
+					if (i != dev.countercraft.team.CsInventory.KNIFE) {
+						dev.countercraft.team.CsInventory.of(p).items.set(i, ItemStack.EMPTY);
+					}
+				}
+				dev.countercraft.team.CsInventory.markDirty(p);
+				clearSite(level);
 				fill(level, c.offset(-R, 0, -R), c.offset(R, 0, R), Blocks.OBSIDIAN.defaultBlockState());
 				fill(level, c.offset(-R, 1, -R), c.offset(R, 6, R), Blocks.AIR.defaultBlockState());
 				// prices: the nade kit and wartime
@@ -387,29 +417,32 @@ public final class GrenadeSelfTest {
 			case 1510 -> {
 				KEEP[6] = p.position();
 				tp(level, p, c.getX() + 0.5, c.getY() + 1, c.getZ() + 0.5, 0f);
-				// /cc give beta c4 is refused with the test off, gives one with it on
+				// /cc give c4: one, into its CS slot (none carried before: one at a time)
+				dev.countercraft.team.CsInventory.of(p).items.set(dev.countercraft.team.CsInventory.C4, ItemStack.EMPTY);
+				for (int i = 0; i < p.getInventory().getContainerSize(); i++) {
+					if (p.getInventory().getItem(i).getItem() instanceof dev.countercraft.gun.C4Item) {
+						p.getInventory().setItem(i, ItemStack.EMPTY);
+					}
+				}
 				var console = level.getServer().createCommandSourceStack().withEntity(p);
-				level.getServer().getCommands().performPrefixedCommand(console, "cc give beta c4");
-				boolean refused = dev.countercraft.team.CsInventory.of(p).get(dev.countercraft.team.CsInventory.C4).isEmpty();
-				dev.countercraft.command.BetaCommand.setC4Test(level.getServer(), true);
-				level.getServer().getCommands().performPrefixedCommand(console, "cc give beta c4");
-				log("c4_give_gate", refused && dev.countercraft.team.CsInventory.of(p).get(dev.countercraft.team.CsInventory.C4).getItem()
-						instanceof dev.countercraft.gun.C4Item, "refused off=" + refused);
+				level.getServer().getCommands().performPrefixedCommand(console, "cc give c4");
+				log("c4_give", dev.countercraft.team.CsInventory.of(p).get(dev.countercraft.team.CsInventory.C4).getItem()
+						instanceof dev.countercraft.gun.C4Item, "");
 				if (!dev.countercraft.team.CsInventory.active(p)) {
 					dev.countercraft.team.CsInventory.toggle(p);
 				}
 				p.getInventory().setSelectedSlot(dev.countercraft.team.CsInventory.C4);
 				p.connection.send(new net.minecraft.network.protocol.game.ClientboundSetHeldSlotPacket(dev.countercraft.team.CsInventory.C4));
-				// with it on, the kit is for sale to CTs (and halves the defuse below), not to Ts
+				// the kit is for sale to both teams (and halves the defuse below)
 				String team = dev.countercraft.team.Teams.of(p);
 				p.setAttached(dev.countercraft.team.Teams.TEAM, dev.countercraft.team.Teams.T);
 				dev.countercraft.team.Buying.buy(p, "item_defuser");
 				boolean t = Combat.hasDefuser(p);
+				Combat.takeDefuser(p);
 				p.setAttached(dev.countercraft.team.Teams.TEAM, dev.countercraft.team.Teams.CT);
 				dev.countercraft.team.Buying.buy(p, "item_defuser");
 				p.setAttached(dev.countercraft.team.Teams.TEAM, team);
-				log("c4_kit_buy_gate", Boolean.FALSE.equals(KEEP[7]) && !t && Combat.hasDefuser(p),
-						"off=" + KEEP[7] + " T=" + t + " CT=" + Combat.hasDefuser(p));
+				log("c4_kit_both_teams", t && Combat.hasDefuser(p), "T=" + t + " CT=" + Combat.hasDefuser(p));
 			}
 			case 1620 -> {
 				var bombs = level.getEntitiesOfClass(dev.countercraft.gun.PlantedC4.class, new AABB(c).inflate(R));
@@ -492,24 +525,149 @@ public final class GrenadeSelfTest {
 						&& level.getEntitiesOfClass(dev.countercraft.gun.PlantedC4.class, new AABB(c).inflate(R)).isEmpty(), "");
 				log("c4_around_walls", !((Entity) KEEP[2]).isAlive() && level.getBlockState(c.offset(0, 2, 1)).is(Blocks.OBSIDIAN), "");
 				clear(level);
-				// the test switched off: a planted bomb, a carried C4, a dropped one and one in the inventory all go
-				dev.countercraft.gun.PlantedC4.plant(level, p);
-				KEEP[0] = level.getEntitiesOfClass(dev.countercraft.gun.PlantedC4.class, p.getBoundingBox().inflate(3)).getFirst();
+				// a C4 given goes in its CS slot
+				dev.countercraft.team.CsInventory.of(p).items.set(dev.countercraft.team.CsInventory.C4, ItemStack.EMPTY);
+				boolean fits = dev.countercraft.team.CsInventory.give(p, new ItemStack(CounterCraft.C4));
+				log("c4_slot_give", fits && dev.countercraft.team.CsInventory.of(p).get(dev.countercraft.team.CsInventory.C4).getItem()
+						instanceof dev.countercraft.gun.C4Item, "fits=" + fits);
+				// one C4 at a time: with one in its slot, no second one goes in the inventory (picked up, a menu, given); a chest
+				// holds one too (a menu, a hopper); with none, one goes in
+				ItemStack second = new ItemStack(CounterCraft.C4);
+				boolean pickup = p.getInventory().add(second.copy());
+				boolean menu = new net.minecraft.world.inventory.Slot(p.getInventory(), 20, 0, 0).mayPlace(second);
+				boolean given = dev.countercraft.team.CsInventory.give(p, second.copy());
+				var chest = new net.minecraft.world.SimpleContainer(27);
+				chest.setItem(0, new ItemStack(CounterCraft.C4));
+				boolean chestMenu = new net.minecraft.world.inventory.Slot(chest, 1, 0, 0).mayPlace(second);
+				boolean hopper = net.minecraft.world.level.block.entity.HopperBlockEntity.addItem(null, chest, second.copy(), null).isEmpty();
+				boolean emptyChest = new net.minecraft.world.inventory.Slot(new net.minecraft.world.SimpleContainer(27), 0, 0, 0).mayPlace(second);
+				dev.countercraft.team.CsInventory.of(p).items.set(dev.countercraft.team.CsInventory.C4, ItemStack.EMPTY);
+				boolean none = new net.minecraft.world.inventory.Slot(p.getInventory(), 20, 0, 0).mayPlace(second);
 				dev.countercraft.team.CsInventory.give(p, new ItemStack(CounterCraft.C4));
-				KEEP[1] = new ItemEntity(level, p.getX(), p.getY() + 1, p.getZ(), new ItemStack(CounterCraft.C4));
-				level.addFreshEntity((Entity) KEEP[1]);
-				p.getInventory().add(new ItemStack(CounterCraft.C4));
-				dev.countercraft.command.BetaCommand.setC4Test(level.getServer(), false);
+				log("c4_one_only", !pickup && !menu && !given && !chestMenu && !hopper && emptyChest && none,
+						"pickup=" + pickup + " menu=" + menu + " give=" + given + " chest=" + chestMenu + " hopper=" + hopper + " empty=" + emptyChest + " none=" + none);
+				// Blast Protection: a full set of I barely lives through the 16.5 m band, of V takes little in 11 - 16.5 m; the
+				// instant kill kills whatever's worn
+				var armored = new net.minecraft.world.entity.monster.zombie.Zombie(EntityTypes.ZOMBIE, level);
+				var bp = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.ENCHANTMENT)
+						.getOrThrow(net.minecraft.world.item.enchantment.Enchantments.BLAST_PROTECTION);
+				float[] took = new float[3];
+				for (int tier : new int[] {1, 5}) {
+					for (var slot : new net.minecraft.world.entity.EquipmentSlot[] {net.minecraft.world.entity.EquipmentSlot.HEAD,
+							net.minecraft.world.entity.EquipmentSlot.CHEST, net.minecraft.world.entity.EquipmentSlot.LEGS,
+							net.minecraft.world.entity.EquipmentSlot.FEET}) {
+						ItemStack piece = new ItemStack(net.minecraft.world.item.Items.DIAMOND_CHESTPLATE);
+						piece.enchant(bp, tier);
+						armored.setItemSlot(slot, piece);
+					}
+					took[tier == 1 ? 0 : 1] = dev.countercraft.gun.PlantedC4.damageTo(armored, 16.5, 1f);
+					took[2] = dev.countercraft.gun.PlantedC4.damageTo(armored, 10, 1f);
+				}
+				armored.discard();
+				log("c4_blast_protection", took[0] > 17f && took[0] < 20f && took[1] < 4f && took[2] == dev.countercraft.gun.PlantedC4.LETHAL,
+						"I at 16.5 m: " + took[0] + ", V: " + took[1] + ", V at 10 m: " + took[2]);
+				// a C4 in water shorts out: its beeps go haywire and it goes off within SHORT_MAX ticks, not the fuse's 40 s
+				// (ticked here by hand, never added to the world: it doesn't go off)
+				BlockPos pool = c.offset(-4, 1, -4);
+				level.setBlock(pool, Blocks.WATER.defaultBlockState(), 2);
+				var wet = new dev.countercraft.gun.PlantedC4(CounterCraft.PLANTED_C4, level);
+				wet.snapTo(pool.getX() + 0.5, pool.getY(), pool.getZ() + 0.5, 0f, 0f);
+				for (int i = 0; i < 30; i++) {
+					wet.tick();
+				}
+				int beepFuse = wet.fuseAtBeep();
+				boolean malfunctioning = wet.malfunctioning();
+				wet.discard();
+				level.setBlock(pool, Blocks.AIR.defaultBlockState(), 2);
+				log("c4_short_circuit", beepFuse > 0 && beepFuse <= dev.countercraft.gun.PlantedC4.SHORT_MAX - 1 && malfunctioning,
+						"fuse at its last beep=" + beepFuse + " malfunctioning=" + malfunctioning);
+				// the blast per game mode: Minecraft Retakes keeps it, survival 2.5x (the curve's distances, the instant kill)
+				float retakes = dev.countercraft.gun.PlantedC4.scaleFor(level);
+				level.getGameRules().set(CounterCraft.RETAKES, false, level.getServer());
+				float survival = dev.countercraft.gun.PlantedC4.scaleFor(level);
+				level.getGameRules().set(CounterCraft.RETAKES, true, level.getServer());
+				float s = dev.countercraft.gun.PlantedC4.SURVIVAL_SCALE;
+				log("c4_mode_scale", retakes == 1f && survival == s && dev.countercraft.gun.PlantedC4.damageAt(27.5, s) == dev.countercraft.gun.PlantedC4.LETHAL
+						&& Math.abs(dev.countercraft.gun.PlantedC4.damageAt(55, s) - 19f) < 0.01f && dev.countercraft.gun.PlantedC4.damageAt(172, s) == 0f,
+						"retakes=" + retakes + " survival=" + survival + " 55 m: " + dev.countercraft.gun.PlantedC4.damageAt(55, s));
+				// a crater (radius 5 here) in a stone cube beside the arena: its middle goes, obsidian stays, outside it's left
+				BlockPos o = c.offset(R + 12, 0, 0);
+				fill(level, o.offset(-7, -7, -7), o.offset(7, 7, 7), Blocks.STONE.defaultBlockState());
+				level.setBlock(o.offset(2, 0, 0), Blocks.OBSIDIAN.defaultBlockState(), 2);
+				var crater = new dev.countercraft.gun.Crater(o, 5, 1L);
+				int ticks = 0;
+				while (!crater.tick(level, 100, level.getRandom()) && ticks++ < 20) {
+				}
+				boolean dug = level.getBlockState(o).isAir() && level.getBlockState(o.offset(0, -2, 0)).isAir()
+						&& level.getBlockState(o.offset(3, 0, 0)).isAir();
+				boolean kept = level.getBlockState(o.offset(2, 0, 0)).is(Blocks.OBSIDIAN) && !level.getBlockState(o.offset(0, -5, 0)).isAir()
+						&& level.getBlockState(o.offset(7, 0, 0)).is(Blocks.STONE);
+				log("c4_crater", dug && kept, "dug=" + dug + " kept=" + kept + " at " + o.toShortString());
+				fill(level, o.offset(-8, -8, -8), o.offset(8, 8, 8), Blocks.AIR.defaultBlockState());
+				// the Zeus and a player in the water: a shot into the water shocks them (the host shooting: anti-grief never kicks them)
+				fill(level, c.offset(1, 1, -2), c.offset(5, 2, 2), Blocks.WATER.defaultBlockState());
+				var swimmer = net.fabricmc.fabric.api.entity.FakePlayer.get(level);
+				swimmer.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
+				swimmer.setHealth(swimmer.getMaxHealth());
+				swimmer.snapTo(c.getX() + 3.5, c.getY() + 1, c.getZ() + 0.5, 0f, 0f);
+				KEEP[0] = swimmer;
+			}
+			case 2685 -> {
+				var swimmer = (net.minecraft.server.level.ServerPlayer) KEEP[0];
+				swimmer.baseTick(); // (a fake player isn't ticked: its in-the-water state, now)
+				// (a fake player can't be hurt, nor found among the level's entities: that the shock takes it is what's checked)
+				Vec3 at = new Vec3(c.getX() + 2.5, c.getY() + 2, c.getZ() + 0.5);
+				log("zeus_water_player", swimmer.isInWater() && dev.countercraft.gun.WaterShock.shocks(swimmer, at), "inWater=" + swimmer.isInWater());
+				// anti-grief: another (non-host) player zeusing them there is kicked, and they take nothing
+				boolean kicked;
+				try {
+					var other = net.fabricmc.fabric.api.entity.FakePlayer.get(level, new com.mojang.authlib.GameProfile(java.util.UUID.randomUUID(), "griefer"));
+					swimmer.setHealth(swimmer.getMaxHealth());
+					kicked = dev.countercraft.team.FriendlyFire.zeusedInWater(other, swimmer);
+				} catch (RuntimeException e) {
+					kicked = false;
+					CounterCraft.LOG.warn("[countercraft] selftest anti-grief: {}", e.toString());
+				}
+				log("zeus_antigrief_kick", kicked, "");
+				swimmer.discard();
+				fill(level, c.offset(1, 1, -2), c.offset(5, 2, 2), Blocks.AIR.defaultBlockState());
 			}
 			case 2690 -> {
-				boolean gone = ((Entity) KEEP[0]).isRemoved() && ((Entity) KEEP[1]).isRemoved()
-						&& dev.countercraft.team.CsInventory.of(p).get(dev.countercraft.team.CsInventory.C4).isEmpty()
-						&& !p.getInventory().hasAnyMatching(s -> s.getItem() instanceof dev.countercraft.gun.C4Item);
-				log("c4_test_off", gone && !Buying.allowed(p, dev.countercraft.team.Teams.CT, "item_defuser"), "all gone=" + gone);
+				// a survival bomb's reach past the field: a ridge right where the straight line leaves it doesn't wall off
+				// what's beyond (the wave goes over it), and out there it's the curve's low end; off the axes too (the field
+				// is a sphere: its grid's corners aren't in it)
+				Vec3 bc = new Vec3(c.getX() + 0.5, c.getY() + 1.25, c.getZ() + 0.5);
+				fill(level, c.offset(66, -3, -5), c.offset(72, 3, 5), Blocks.STONE.defaultBlockState());
+				var f = new dev.countercraft.gun.BlastField(level, bc);
+				f.finish();
+				AABB far = new AABB(c.getX() + 100, c.getY() + 1, c.getZ() + 0.2, c.getX() + 100.6, c.getY() + 2.8, c.getZ() + 0.8);
+				double eff = f.effectiveFar(far, bc);
+				float dmg = dev.countercraft.gun.PlantedC4.damageAt(eff, dev.countercraft.gun.PlantedC4.SURVIVAL_SCALE);
+				AABB diag = far.move(-25, 0, 75);
+				double effDiag = f.effectiveFar(diag, bc);
+				float dmgDiag = dev.countercraft.gun.PlantedC4.damageAt(effDiag, dev.countercraft.gun.PlantedC4.SURVIVAL_SCALE);
+				fill(level, c.offset(66, -3, -5), c.offset(72, 3, 5), Blocks.AIR.defaultBlockState());
+				log("c4_far_over_ridge", dmg > 0f && dmg < 16f && dmgDiag > 0f && dmgDiag < 16f,
+						"counts as " + eff + " m: " + dmg + "; diagonal " + effDiag + " m: " + dmgDiag);
+				// a bomb in a closed wooden room (a village house): its walls are in its crater, so they don't hold the wave
+				// (whether or not it's dug); with no crater they would
+				BlockPos room = c.offset(-40, 0, 0);
+				fill(level, room.offset(-3, 0, -3), room.offset(3, 5, 3), Blocks.OAK_PLANKS.defaultBlockState());
+				fill(level, room.offset(-2, 1, -2), room.offset(2, 4, 2), Blocks.AIR.defaultBlockState());
+				Vec3 rc = new Vec3(room.getX() + 0.5, room.getY() + 1.25, room.getZ() + 0.5);
+				AABB outside = new AABB(rc.add(-0.3, 0, 19.7), rc.add(0.3, 1.8, 20.3));
+				var open = new dev.countercraft.gun.BlastField(level, rc, new dev.countercraft.gun.Crater(BlockPos.containing(rc), 11, 1L));
+				open.finish();
+				var shut = new dev.countercraft.gun.BlastField(level, rc);
+				shut.finish();
+				double through = open.path(outside);
+				double held = shut.path(outside);
+				fill(level, room.offset(-3, 0, -3), room.offset(3, 5, 3), Blocks.AIR.defaultBlockState());
+				log("c4_room_walls", !Double.isNaN(through) && Double.isNaN(held), "path out=" + through + " (no crater: " + held + ")");
 			}
 			case 2700 -> {
-				fill(level, c.offset(-R, 0, -R), c.offset(R, 6, R), Blocks.AIR.defaultBlockState());
-				clear(level);
+				clearSite(level);
+				fill(level, c.below(41).offset(-1, 0, -1), c.below(41).offset(1, 0, 1), Blocks.AIR.defaultBlockState());
 				CounterCraft.LOG.info("[countercraft] selftest done");
 			}
 			default -> {

@@ -23,6 +23,13 @@ public final class Deploy {
 	}
 
 	private static final Map<UUID, Held> HELD = new ConcurrentHashMap<>();
+	/** A ready grenade the player just switched away from: its slot, and when (game time). */
+	private record Left(int slot, Item item, long at) {
+	}
+
+	private static final Map<UUID, Left> LEFT = new ConcurrentHashMap<>();
+	/** A throw let go just before a switch still counts this long after it (ticks: the 0.1 s it takes to leave the hand, and lag). */
+	private static final int LEFT_GRACE = 10;
 	private static final Map<UUID, Switch> SWITCHES = new ConcurrentHashMap<>();
 
 	private Deploy() {
@@ -121,6 +128,9 @@ public final class Deploy {
 		Item item = p.getMainHandItem().getItem();
 		Held h = HELD.get(p.getUUID());
 		if (h == null || h.slot() != slot || h.item() != item) {
+			if (h != null && h.item() instanceof GrenadeItem && p.level().getGameTime() >= h.readyAt()) {
+				LEFT.put(p.getUUID(), new Left(h.slot(), h.item(), p.level().getGameTime()));
+			}
 			float seconds = item instanceof CsWeapon w ? w.deploySeconds() : 0f;
 			// the slot held before, for lastinv: only a real slot change (an emptied slot keeps its "previous")
 			int previous = h == null ? -1 : (h.slot() != slot ? h.slot() : h.previousSlot());
@@ -131,8 +141,24 @@ public final class Deploy {
 		return h;
 	}
 
+	/**
+	 * The grenade in {@code slot} was in hand and ready until a moment ago (the player threw it and switched straight
+	 * away: the throw, let go first, still goes).
+	 */
+	public static boolean justLeft(ServerPlayer p, int slot, Item item) {
+		update(p);
+		Left l = LEFT.get(p.getUUID());
+		return l != null && l.slot() == slot && l.item() == item && p.level().getGameTime() - l.at() <= LEFT_GRACE;
+	}
+
+	/** The grenade switched away from has been thrown: it can't be thrown again. */
+	public static void thrownLeft(ServerPlayer p) {
+		LEFT.remove(p.getUUID());
+	}
+
 	public static void forget(UUID player) {
 		HELD.remove(player);
 		SWITCHES.remove(player);
+		LEFT.remove(player);
 	}
 }

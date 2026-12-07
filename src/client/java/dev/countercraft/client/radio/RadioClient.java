@@ -119,6 +119,13 @@ public final class RadioClient {
 					: dev.countercraft.team.Cosmetics.of(sp).voice();
 		}
 		Map<String, List<Line>> voice = chosen.isEmpty() ? null : voice(mc.getResourceManager(), chosen);
+		if (voice == null && speaker instanceof net.minecraft.world.entity.player.Player sp) {
+			// no voice of its own (a bot, an older server): the voice of the agent it's wearing
+			var worn = dev.countercraft.client.skins.Agents.byModel(dev.countercraft.client.agent.AgentClient.agentFor(sp));
+			if (worn != null && !worn.voice().isEmpty()) {
+				voice = voice(mc.getResourceManager(), worn.voice());
+			}
+		}
 		if (voice == null) {
 			voice = VOICES.get(ct ? CT_VOICE : T_VOICE) != null ? VOICES.get(ct ? CT_VOICE : T_VOICE) : VOICES.get(T_VOICE);
 		}

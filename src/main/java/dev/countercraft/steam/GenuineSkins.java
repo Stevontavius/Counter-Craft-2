@@ -151,6 +151,10 @@ public final class GenuineSkins {
 		}
 		REFRESHED.put(p.getUUID(), now);
 		MinecraftServer server = p.level().getServer();
+		if (!server.isDedicatedServer()) {
+			status(p, null); // (your own world: the client has read it again)
+			return;
+		}
 		UUID who = p.getUUID();
 		SteamInventory.get(id, true).thenAccept(o -> server.execute(() -> {
 			ServerPlayer again = server.getPlayerList().getPlayer(who);
@@ -194,11 +198,13 @@ public final class GenuineSkins {
 	/** Get the inventory (cached unless {@code force} or stale), then update the ✓. */
 	private static void refresh(ServerPlayer p, boolean force) {
 		String id = p.getAttached(STEAM_ID);
-		if (id == null) {
+		MinecraftServer server = p.level().getServer();
+		if (id == null || !server.isDedicatedServer()) {
+			// (in your own world the client reads your inventory itself, from the same connection: reading it here too
+			// only used up Steam's rate limit, and the ✓ doesn't need it)
 			update(p);
 			return;
 		}
-		MinecraftServer server = p.level().getServer();
 		UUID who = p.getUUID();
 		SteamInventory.get(id, force).thenAccept(o -> server.execute(() -> {
 			ServerPlayer now = server.getPlayerList().getPlayer(who);

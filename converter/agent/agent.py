@@ -199,9 +199,9 @@ def write_clip(glb_path, meta, bones, f):
         nd = nodes[i]
         return (nd.get("translation", [0, 0, 0]), nd.get("rotation", [0, 0, 0, 1]), nd.get("scale", [1, 1, 1]))
 
-    # secondary skeletons (the weapon): every node under another .vnmskel root
-    sec_roots = [i for i in range(len(nodes)) if g.node_name(i).endswith(".vnmskel")
-                 and "characters/worldmodel" not in g.node_name(i)]
+    # secondary skeletons (the weapon): every node under another skeleton's root
+    sec = {k: i for k, i in g.skeletons().items() if k != "worldmodel"}
+    sec_roots = list(sec.values())
     if True:
         f.write(b"CAC1")
         f.write(struct.pack("<fiB", duration, frames, 1 if meta["additive"] else 0))
@@ -228,7 +228,7 @@ def write_clip(glb_path, meta, bones, f):
         for root in sec_roots:
             members = [i for i in range(len(nodes)) if i != root and _under(parents, i, root)
                        and not g.node_name(i).endswith("empty_mesh_reference")]
-            _wstr(f, g.node_name(root).split("/")[-1].replace(".vnmskel", ""))
+            _wstr(f, next(k for k, i in sec.items() if i == root))
             f.write(struct.pack("<i", len(members)))
             for i in members:
                 _wstr(f, g.node_name(i))
@@ -252,33 +252,37 @@ def _under(parents, i, root):
 BUYMENU_ANIMS = "animation/anims/ui_anims/buy_menu/"
 
 
-def clips(cs2, clip_res, bones, agents_dir, log, files=()):
+# CS2's team intro gestures (teamintromenu's lineup: a clip per weapon per team); stored as "intro/<t|ct>/<clip>" in
+# their own archive, intro_clips.bin (the pack's extras step)
+INTRO_ANIMS = "animation/anims/ui_anims/intro_anims/"
+
+
+def _group(cs2, root, dump, sub, resources, prefix, bones, log):
+    """[(name, CAC1 bytes)] for these clips under one root."""
     import io
     entries = []
-    groups = [("animation/anims/world/", "agent_world_clips_all", "wanim", sorted(clip_res), "")]
-    buy = sorted(f.removesuffix("_c") for f in files if f.startswith(BUYMENU_ANIMS) and f.endswith(".vnmclip_c"))
-    if buy:
-        groups.append((BUYMENU_ANIMS, "agent_buymenu_clips_all", "buyanim", buy, "buymenu/"))
-    for root, dump, sub, resources, prefix in groups:
-        meta_text = cs2.data_block(root, dump)
-        metas = {p[:-2] if p.endswith("_c") else p: b for p, b in split_dump(meta_text).items()}
-        anim = cs2.export(root, sub, "--gltf_export_format", "glb", "--gltf_export_animations")
-        for res in resources:
-            body = metas.get(res)
-            if body is None:
-                log(f"  ! no data for {res}")
-                continue
-            meta = clip_meta(body)
-            tail = res.replace(root, "").replace(".vnmclip", "")
-            glb = anim / Path(root) / (tail + ".glb")
-            if not glb.exists():
-                log(f"  ! no glb for {res}")
-                continue
-            buf = io.BytesIO()
-            write_clip(glb, meta, bones, buf)
-            entries.append((prefix + tail, buf.getvalue()))
-    # one archive: name -> clip bytes (CAB1, count, then name + length + CAC1 data)
-    out = agents_dir / "clips.bin"
+    meta_text = cs2.data_block(root, dump)
+    metas = {p[:-2] if p.endswith("_c") else p: b for p, b in split_dump(meta_text).items()}
+    anim = cs2.export(root, sub, "--gltf_export_format", "glb", "--gltf_export_animations")
+    for res in resources:
+        body = metas.get(res)
+        if body is None:
+            log(f"  ! no data for {res}")
+            continue
+        meta = clip_meta(body)
+        tail = res.replace(root, "").replace(".vnmclip", "")
+        glb = anim / Path(root) / (tail + ".glb")
+        if not glb.exists():
+            log(f"  ! no glb for {res}")
+            continue
+        buf = io.BytesIO()
+        write_clip(glb, meta, bones, buf)
+        entries.append((prefix + tail, buf.getvalue()))
+    return entries
+
+
+def _archive(entries, out):
+    """One archive: name -> clip bytes (CAB1, count, then name + length + CAC1 data)."""
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "wb") as f:
         f.write(b"CAB1")
@@ -287,7 +291,26 @@ def clips(cs2, clip_res, bones, agents_dir, log, files=()):
             _wstr(f, rel)
             f.write(struct.pack("<i", len(data)))
             f.write(data)
+
+
+def clips(cs2, clip_res, bones, agents_dir, log, files=()):
+    entries = _group(cs2, "animation/anims/world/", "agent_world_clips_all", "wanim", sorted(clip_res), "", bones, log)
+    buy = sorted(f.removesuffix("_c") for f in files if f.startswith(BUYMENU_ANIMS) and f.endswith(".vnmclip_c"))
+    if buy:
+        entries += _group(cs2, BUYMENU_ANIMS, "agent_buymenu_clips_all", "buyanim", buy, "buymenu/", bones, log)
+    out = agents_dir / "clips.bin"
+    _archive(entries, out)
     log(f"agent: wrote {len(entries)} clips ({out.stat().st_size / 1e6:.1f} MB)")
+
+
+def intro_clips(cs2, agents_dir, log):
+    """agents/intro_clips.bin: CS2's team intro gestures, on the pack's animation skeleton (agents/skeleton.json)."""
+    files = [ln.split(" CRC:")[0] for ln in cs2._run("-l", "-f", INTRO_ANIMS).splitlines() if " CRC:" in ln]
+    res = sorted(f.removesuffix("_c") for f in files if f.startswith(INTRO_ANIMS) and f.endswith(".vnmclip_c"))
+    bones = json.loads((agents_dir / "skeleton.json").read_text())["bones"]
+    entries = _group(cs2, INTRO_ANIMS, "agent_intro_clips_all", "introanim", res, "intro/", bones, log)
+    _archive(entries, agents_dir / "intro_clips.bin")
+    log(f"agent: wrote {len(entries)} team intro clips")
 
 
 # ---------------------------------------------------------------- model

@@ -17,16 +17,24 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
 /**
- * CS2's crosshair editor (settings_crosshair.xml): a live preview on CS2's own editor backgrounds (arrows switch map,
+ * CS2's crosshair editor (settings_crosshair.xml) in the CC2 Options panel's style (CcOptionsScreen: dark panel, gold
+ * accent, sections, labels left and controls right): a live preview on CS2's own editor backgrounds (arrows switch map,
  * "Dynamic Preview" sweeps the spread like CS2's), the style list in CS2's order, and only the options CS2 shows for the
- * chosen style (settingsmenu_crosshair.js). Colours use an HSV picker with alpha and a hex box. Open with /cs_crosshair
- * or the key in Controls.
+ * chosen style (settingsmenu_crosshair.js), scrolling when they don't fit. Colours use an HSV picker with alpha and a hex
+ * box. Pauses the game (singleplayer), like the options. Open with /cs_crosshair or the key in Controls.
  */
 public final class CrosshairScreen extends Screen {
 	private static final int[] STYLE_ORDER = {4, 3, 8, 6, 9, 0, 1, 2, 5, 7};
 	private static final String[] STYLE_NAMES = {"Dynamic Cross", "Dynamic Circle", "Dynamic Cross (Classic)", "Static Circle", "Static Cross",
 			"Dynamic Cross (Legacy/Shot Feedback)", "Dot Only", "Dynamic Quadrant", "Static Square", "Static Quadrant"};
 	private static final String[] BACKGROUNDS = {"dust2", "mirage", "inferno", "nuke", "ancient", "anubis", "cache"};
+	private static final String[] BACKGROUND_NAMES = {"Dust II", "Mirage", "Inferno", "Nuke", "Ancient", "Anubis", "Cache"};
+	/** CcOptionsScreen's colours and row height. */
+	private static final int ACCENT = 0xFFDCB45A;
+	private static final int TEXT = 0xFFE8E8E8;
+	private static final int DIM = 0xFF8C9096;
+	private static final int LINE = 0xFF2A2F36;
+	private static final int ROW = 24;
 	private static boolean openNext;
 
 	private final Screen parent;
@@ -40,6 +48,16 @@ public final class CrosshairScreen extends Screen {
 	private String pickerPrefix;
 	private Component status = Component.empty();
 	private long opened = System.nanoTime();
+	/** The settings column: its labels and colour swatches (unscrolled y), how far it's scrolled, how tall it is. */
+	private final List<Row> rows = new ArrayList<>();
+	/** The settings widgets' unscrolled y (init places them once the column is laid out). */
+	private final Map<AbstractWidget, Integer> placedY = new java.util.IdentityHashMap<>();
+	private int scroll;
+	private int contentHeight;
+
+	/** A settings row's label (or a section heading), and the colour cvar prefix whose swatch it shows (or null). */
+	private record Row(String text, int y, boolean section, String swatch) {
+	}
 
 	public CrosshairScreen(Screen parent) {
 		super(Component.literal("Crosshair"));
@@ -59,29 +77,94 @@ public final class CrosshairScreen extends Screen {
 		}
 	}
 
+	// ---------------------------------------------------------------- geometry (CcOptionsScreen's panel)
+
+	private int panelW() {
+		return Math.min(width - 24, 640);
+	}
+
+	private int panelX() {
+		return (width - panelW()) / 2;
+	}
+
+	private int panelTop() {
+		return 36;
+	}
+
+	private int panelBottom() {
+		return height - 36;
+	}
+
+	/** The preview column: left half of the panel, at most 300 wide. */
+	private int previewX() {
+		return panelX() + 14;
+	}
+
 	private int previewW() {
-		return Math.min(width / 2, 360);
+		return Math.min(300, (panelW() - 40) / 2);
+	}
+
+	private int previewH() {
+		return previewW() * 9 / 16;
+	}
+
+	private int previewY() {
+		return panelTop() + 30;
+	}
+
+	/** The settings column, right of the preview. */
+	private int rowsX() {
+		return previewX() + previewW() + 16;
+	}
+
+	private int rowsW() {
+		return panelX() + panelW() - 14 - rowsX();
+	}
+
+	private int rowsTop() {
+		return panelTop() + 12;
+	}
+
+	/** Above the action buttons along the panel's foot. */
+	private int rowsBottom() {
+		return panelBottom() - 38;
+	}
+
+	private int controlW() {
+		return Math.min(150, rowsW() / 2);
+	}
+
+	private int controlX() {
+		return rowsX() + rowsW() - controlW();
+	}
+
+	private int maxScroll() {
+		return Math.max(0, contentHeight - (rowsBottom() - rowsTop()));
 	}
 
 	@Override
 	protected void init() {
+		rows.clear();
+		placedY.clear();
 		int style = CrosshairSettings.i("cl_crosshairstyle");
 		int pw = previewW();
-		int x = pw + 20;
-		int w = Math.min(220, width - x - 10);
-		int y = 24;
-		int row = 22;
-		// preview background arrows and dynamic preview
+		int ph = previewH();
+		// preview: the map arrows on its edges, the dynamic preview toggle under it
+		int px = previewX();
+		int py = previewY();
 		addRenderableWidget(Button.builder(Component.literal("<"), b -> bg = (bg + BACKGROUNDS.length - 1) % BACKGROUNDS.length)
-				.bounds(10, 24 + previewH() / 2 - 10, 16, 20).build());
+				.bounds(px + 4, py + ph / 2 - 10, 16, 20).build());
 		addRenderableWidget(Button.builder(Component.literal(">"), b -> bg = (bg + 1) % BACKGROUNDS.length)
-				.bounds(10 + pw - 16, 24 + previewH() / 2 - 10, 16, 20).build());
-		addRenderableWidget(Button.builder(Component.literal(dynamicPreview ? "Dynamic Preview: On" : "Dynamic Preview: Off"), b -> {
+				.bounds(px + pw - 20, py + ph / 2 - 10, 16, 20).build());
+		addRenderableWidget(Button.builder(onOff(dynamicPreview), b -> {
 			dynamicPreview = !dynamicPreview;
 			rebuildWidgets();
-		}).bounds(10, 24 + previewH() + 4, 130, 20).build());
+		}).bounds(px + pw - 60, py + ph + 22, 60, 20).build());
 
-		addRenderableWidget(Button.builder(Component.literal("Style: " + STYLE_NAMES[style]), b -> {
+		// settings, CS2's order: style, colour, size, the style's own, behaviour
+		int y = 0;
+		y = section("STYLE", y);
+		y = cycle("Crosshair Style", STYLE_NAMES[style], b -> {
 			int k = 0;
 			for (int i = 0; i < STYLE_ORDER.length; i++) {
 				if (STYLE_ORDER[i] == style) {
@@ -90,24 +173,18 @@ public final class CrosshairScreen extends Screen {
 			}
 			CrosshairSettings.set("cl_crosshairstyle", STYLE_ORDER[(k + 1) % STYLE_ORDER.length]);
 			rebuildWidgets();
-		}).bounds(x, y, w, 20).build());
-		y += row;
-		addRenderableWidget(Button.builder(Component.literal("Color"), b -> openPicker("cl_crosshaircolor")).bounds(x, y, w, 20).build());
-		y += row;
+		}, y);
+		y = section("COLOR", y);
+		y = colorRow("Crosshair Color", "cl_crosshaircolor", y);
 		int outline = CrosshairSettings.i("cl_crosshair_drawoutline");
-		addRenderableWidget(Button.builder(Component.literal("Outline: " + (outline == 1 ? "Full Outline" : outline == 2 ? "Half Outline" : "No Outline")),
-				b -> {
-					int o = CrosshairSettings.i("cl_crosshair_drawoutline");
-					CrosshairSettings.set("cl_crosshair_drawoutline", o == 1 ? 2 : o == 2 ? 0 : 1);
-					rebuildWidgets();
-				}).bounds(x, y, w, 20).build());
-		y += row;
+		y = cycle("Outline", outline == 1 ? "Full Outline" : outline == 2 ? "Half Outline" : "No Outline", b -> {
+			int o = CrosshairSettings.i("cl_crosshair_drawoutline");
+			CrosshairSettings.set("cl_crosshair_drawoutline", o == 1 ? 2 : o == 2 ? 0 : 1);
+			rebuildWidgets();
+		}, y);
 		if (outline != 0) {
-			addRenderableWidget(Button.builder(Component.literal("Outline Color and Transparency"), b -> openPicker("cl_crosshairoutline"))
-					.bounds(x, y, w, 20).build());
-			y += row;
+			y = colorRow("Outline Color", "cl_crosshairoutline", y);
 		}
-		y = slider(x, y, w, "Thickness", "cl_crosshair_thickness", 0, 32, 0);
 		// per-style options (CS2: SettingsMenuCrosshairSettings.OnCrosshairStyleChange)
 		boolean dot = style != 6;
 		boolean gap = style == 0 || style == 3 || style == 4 || style == 5 || style == 7 || style == 8 || style == 9;
@@ -117,49 +194,64 @@ public final class CrosshairScreen extends Screen {
 		boolean spreadLimit = style == 0 || style == 1 || style == 7;
 		boolean split = style == 2;
 		boolean quad = style == 9;
-		if (dot) {
-			y = toggle(x, y, w, "Center Dot", "cl_crosshairdot");
-		}
+		y = section("SIZE", y);
+		y = slider("Thickness", "cl_crosshair_thickness", 0, 32, 0, y);
 		if (length) {
-			y = slider(x, y, w, "Length", "cl_crosshair_length", 0, 255, 0);
+			y = slider("Length", "cl_crosshair_length", 0, 255, 0, y);
 		}
 		if (gap) {
-			y = slider(x, y, w, "Gap", "cl_crosshair_gap", 0, 128, 0);
+			y = slider("Gap", "cl_crosshair_gap", 0, 128, 0, y);
 		}
 		if (classicGap) {
-			y = slider(x, y, w, "Gap", "cl_crosshair_gap", -10, 128, 0);
+			y = slider("Gap", "cl_crosshair_gap", -10, 128, 0, y);
 		}
-		if (spreadLimit) {
-			y = slider(x, y, w, "Dynamic Spread Limit", "cl_crosshair_dynamic_spread_limit", 0, 255, 0);
-		}
-		if (split) {
-			y = slider(x, y, w, "Split Distance", "cl_crosshair_dynamic_splitdist", 0, 127, 0);
-			y = slider(x, y, w, "Inner Split Alpha", "cl_crosshair_dynamic_splitalpha_innermod", 0, 1, 2);
-			y = slider(x, y, w, "Outer Split Alpha", "cl_crosshair_dynamic_splitalpha_outermod", 0.3f, 1, 2);
-			y = slider(x, y, w, "Split Size Ratio", "cl_crosshair_dynamic_maxdist_splitratio", 0, 1, 2);
-		}
-		if (quad) {
-			y = slider(x, y, w, "Quadrant Size", "cl_crosshair_dynamic_maxdist_splitratio", 0, 1, 2);
+		if (dot) {
+			y = toggle("Center Dot", "cl_crosshairdot", y);
 		}
 		if (tStyle) {
-			y = toggle(x, y, w, "T Style", "cl_crosshair_t");
+			y = toggle("T Style", "cl_crosshair_t", y);
 		}
-		y = toggle(x, y, w, "Follow Recoil", "cl_crosshair_recoil");
-		// actions
-		int by = height - 26;
-		addRenderableWidget(Button.builder(Component.literal("Import from CS2"), b -> {
+		if (spreadLimit || split || quad) {
+			y = section(quad ? "QUADRANTS" : "DYNAMIC SPREAD", y);
+		}
+		if (spreadLimit) {
+			y = slider("Spread Limit", "cl_crosshair_dynamic_spread_limit", 0, 255, 0, y);
+		}
+		if (split) {
+			y = slider("Split Distance", "cl_crosshair_dynamic_splitdist", 0, 127, 0, y);
+			y = slider("Inner Split Alpha", "cl_crosshair_dynamic_splitalpha_innermod", 0, 1, 2, y);
+			y = slider("Outer Split Alpha", "cl_crosshair_dynamic_splitalpha_outermod", 0.3f, 1, 2, y);
+			y = slider("Split Size Ratio", "cl_crosshair_dynamic_maxdist_splitratio", 0, 1, 2, y);
+		}
+		if (quad) {
+			y = slider("Quadrant Size", "cl_crosshair_dynamic_maxdist_splitratio", 0, 1, 2, y);
+		}
+		y = section("BEHAVIOUR", y);
+		y = toggle("Follow Recoil", "cl_crosshair_recoil", y);
+		contentHeight = y;
+		scroll = Math.max(0, Math.min(scroll, maxScroll()));
+		placedY.forEach((w, uy) -> {
+			int sy = rowsTop() + uy - scroll;
+			w.setY(sy);
+			w.visible = sy >= rowsTop() - 2 && sy + w.getHeight() <= rowsBottom() + 2;
+		});
+
+		// actions, along the panel's foot
+		int by = panelBottom() - 27;
+		int bx = panelX() + 14;
+		addRenderableWidget(Button.builder(Component.literal("Import Code"), b -> {
 			importing = true;
 			rebuildWidgets();
-		}).bounds(10, by, 110, 20).build());
+		}).bounds(bx, by, 90, 20).build());
 		addRenderableWidget(Button.builder(Component.literal("Undo Changes"), b -> {
 			CrosshairSettings.restore(undo);
 			rebuildWidgets();
-		}).bounds(124, by, 90, 20).build());
+		}).bounds(bx + 94, by, 90, 20).build());
 		addRenderableWidget(Button.builder(Component.literal("Reset"), b -> {
 			CrosshairSettings.resetAll();
 			rebuildWidgets();
-		}).bounds(218, by, 60, 20).build());
-		addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose()).bounds(width - 90, by, 80, 20).build());
+		}).bounds(bx + 188, by, 60, 20).build());
+		addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose()).bounds(panelX() + panelW() - 14 - 80, by, 80, 20).build());
 		if (picker != null) {
 			picker = new ColorPicker(pickerPrefix, width / 2 - 110, height / 2 - 80);
 			for (AbstractWidget wdg : picker.widgets()) {
@@ -168,22 +260,55 @@ public final class CrosshairScreen extends Screen {
 		}
 		if (importing) {
 			// CS2's "Import crosshair code" box: paste a share code (CS2: Settings > Game > Crosshair > Share or Import)
-			int px = width / 2 - 150;
-			int py = height / 2 - 30;
+			int ix = width / 2 - 150;
+			int iy = height / 2 - 30;
 			String old = codeBox == null ? clipboardCode() : codeBox.getValue();
-			codeBox = new EditBox(font, px + 8, py + 22, 284, 20, Component.literal("Crosshair code"));
+			codeBox = new EditBox(font, ix + 8, iy + 22, 284, 20, Component.literal("Crosshair code"));
 			codeBox.setMaxLength(64);
 			codeBox.setHint(Component.literal("CS... or CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx").withColor(0xFF7A7A7A));
 			codeBox.setValue(old);
 			addRenderableWidget(codeBox);
 			setInitialFocus(codeBox);
-			addRenderableWidget(Button.builder(Component.literal("Import"), b -> importCode()).bounds(px + 8, py + 48, 138, 20).build());
+			addRenderableWidget(Button.builder(Component.literal("Import"), b -> importCode()).bounds(ix + 8, iy + 48, 138, 20).build());
 			addRenderableWidget(Button.builder(Component.literal("Cancel"), b -> {
 				importing = false;
 				codeBox = null;
 				rebuildWidgets();
-			}).bounds(px + 154, py + 48, 138, 20).build());
+			}).bounds(ix + 154, iy + 48, 138, 20).build());
 		}
+	}
+
+	private <W extends AbstractWidget> W place(W w, int y) {
+		placedY.put(w, y);
+		return addRenderableWidget(w);
+	}
+
+	private int section(String text, int y) {
+		if (y > 0) {
+			y += 4;
+		}
+		rows.add(new Row(text, y + 6, true, null));
+		return y + 20;
+	}
+
+	private int cycle(String label, String value, Button.OnPress press, int y) {
+		rows.add(new Row(label, y + 6, false, null));
+		place(Button.builder(Component.literal(value), press).bounds(controlX(), 0, controlW(), 20).build(), y);
+		return y + ROW;
+	}
+
+	/** A colour: its swatch (its alpha over a checkerboard) left of the button that opens the picker. */
+	private int colorRow(String label, String prefix, int y) {
+		rows.add(new Row(label, y + 6, false, prefix));
+		int a = Math.round(CrosshairSettings.i(prefix + "_a") * 100 / 255f);
+		String hex = String.format("#%02X%02X%02X  %d%%", CrosshairSettings.i(prefix + "_r"), CrosshairSettings.i(prefix + "_g"),
+				CrosshairSettings.i(prefix + "_b"), a);
+		place(Button.builder(Component.literal(hex), b -> openPicker(prefix)).bounds(controlX() + 24, 0, controlW() - 24, 20).build(), y);
+		return y + ROW;
+	}
+
+	private static Component onOff(boolean on) {
+		return Component.literal(on ? "ON" : "OFF").withColor(on ? 0x7ED37E : 0xE07070);
 	}
 
 	/** The clipboard, if it holds a crosshair code (so it's ready to import). */
@@ -206,21 +331,19 @@ public final class CrosshairScreen extends Screen {
 		rebuildWidgets();
 	}
 
-	private int previewH() {
-		return previewW() * 9 / 16;
+	private int slider(String label, String cvar, float min, float max, int decimals, int y) {
+		rows.add(new Row(label, y + 6, false, null));
+		place(new CvarSlider(controlX(), 0, controlW(), cvar, min, max, decimals), y);
+		return y + ROW;
 	}
 
-	private int slider(int x, int y, int w, String label, String cvar, float min, float max, int decimals) {
-		addRenderableWidget(new CvarSlider(x, y, w, label, cvar, min, max, decimals));
-		return y + 22;
-	}
-
-	private int toggle(int x, int y, int w, String label, String cvar) {
-		addRenderableWidget(Button.builder(Component.literal(label + ": " + (CrosshairSettings.i(cvar) != 0 ? "Yes" : "No")), b -> {
+	private int toggle(String label, String cvar, int y) {
+		rows.add(new Row(label, y + 6, false, null));
+		place(Button.builder(onOff(CrosshairSettings.i(cvar) != 0), b -> {
 			CrosshairSettings.set(cvar, CrosshairSettings.i(cvar) != 0 ? 0 : 1);
 			rebuildWidgets();
-		}).bounds(x, y, w, 20).build());
-		return y + 22;
+		}).bounds(controlX(), 0, controlW(), 20).build(), y);
+		return y + ROW;
 	}
 
 	private void openPicker(String prefix) {
@@ -229,18 +352,80 @@ public final class CrosshairScreen extends Screen {
 		rebuildWidgets();
 	}
 
+	/** A section heading as the options draw them: gold, with a faint gold rule to the column's end. */
+	private void heading(GuiGraphicsExtractor g, String text, int x, int y, int w) {
+		g.text(font, text, x, y, ACCENT, true);
+		g.fill(x + font.width(text) + 6, y + 4, x + w, y + 5, 0x30DCB45A);
+	}
+
+	/** A colour's swatch, 20 x 20: its alpha over a checkerboard, in a frame. */
+	private void swatch(GuiGraphicsExtractor g, String prefix, int x, int y) {
+		g.fill(x, y, x + 20, y + 20, LINE);
+		for (int i = 0; i < 3; i++) {
+			for (int j = 0; j < 3; j++) {
+				g.fill(x + 1 + i * 6, y + 1 + j * 6, x + 1 + (i + 1) * 6, y + 1 + (j + 1) * 6, (i + j) % 2 == 0 ? 0xFF8A8A8A : 0xFFCFCFCF);
+			}
+		}
+		int col = CrosshairSettings.i(prefix + "_a") << 24 | CrosshairSettings.i(prefix + "_r") << 16 | CrosshairSettings.i(prefix + "_g") << 8
+				| CrosshairSettings.i(prefix + "_b");
+		g.fill(x + 1, y + 1, x + 19, y + 19, col);
+	}
+
+	@Override
+	public boolean mouseScrolled(double mx, double my, double dx, double dy) {
+		if (picker == null && !importing && maxScroll() > 0 && mx >= rowsX()) {
+			scroll = Math.max(0, Math.min(maxScroll(), scroll - (int) Math.round(dy * ROW)));
+			rebuildWidgets();
+			return true;
+		}
+		return super.mouseScrolled(mx, my, dx, dy);
+	}
+
+	@Override
+	public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+		// CcOptionsScreen's: the world dimmed (or the menu background), the panel, its edges and gold stripe
+		if (minecraft.level == null) {
+			super.extractBackground(g, mouseX, mouseY, delta);
+			g.fill(0, 0, width, height, 0xB0080A0C);
+		} else {
+			g.fill(0, 0, width, height, 0xA0000000);
+		}
+		int px = panelX();
+		int pw = panelW();
+		g.fill(px, panelTop(), px + pw, panelBottom(), 0xE6121518);
+		g.fill(px, panelTop() - 1, px + pw, panelTop(), LINE);
+		g.fill(px, panelBottom(), px + pw, panelBottom() + 1, LINE);
+		g.fill(px, panelTop(), px + 2, panelBottom(), ACCENT);
+		g.fill(px + 2, panelBottom() - 34, px + pw, panelBottom() - 33, LINE);
+	}
+
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
-		super.extractRenderState(g, mouseX, mouseY, delta);
+		int panelX = panelX();
+		// title, as the options'
+		var pose = g.pose();
+		pose.pushMatrix();
+		pose.translate(panelX, 12);
+		pose.scale(1.5f, 1.5f);
+		g.text(font, "COUNTER-CRAFT 2", 0, 0, TEXT, true);
+		pose.popMatrix();
+		g.text(font, "CROSSHAIR", panelX + Math.round(font.width("COUNTER-CRAFT 2") * 1.5f) + 8, 16, ACCENT, true);
+
+		// the preview: its heading, the picture in a frame, the map's name and the dynamic preview toggle under it
 		int pw = previewW();
 		int ph = previewH();
+		int px = previewX();
+		int py = previewY();
+		heading(g, "PREVIEW", px, py - 18, pw);
 		Identifier tex = CounterCraft.id("textures/hud/crosshair_bg/" + BACKGROUNDS[bg] + ".png");
-		g.fill(9, 23, 11 + pw, 25 + ph, 0xFF000000);
-		g.blit(RenderPipelines.GUI_TEXTURED, tex, 10, 24, 0f, 0f, pw, ph, pw, ph);
+		g.fill(px - 1, py - 1, px + pw + 1, py + ph + 1, LINE);
+		g.blit(RenderPipelines.GUI_TEXTURED, tex, px, py, 0f, 0f, pw, ph, pw, ph);
+		g.text(font, BACKGROUND_NAMES[bg], px, py + ph + 6, DIM, true);
+		g.text(font, "Dynamic Preview", px, py + ph + 28, TEXT, true);
 		// the crosshair at its real in-game size, centred on the preview
 		double gs = minecraft.getWindow().getGuiScale();
-		float cx = (float) ((10 + pw / 2.0) * gs);
-		float cy = (float) ((24 + ph / 2.0) * gs);
+		float cx = (float) ((px + pw / 2.0) * gs);
+		float cy = (float) ((py + ph / 2.0) * gs);
 		int h = minecraft.getWindow().getHeight();
 		float spread = 0f;
 		float fire = 0f;
@@ -253,22 +438,51 @@ public final class CrosshairScreen extends Screen {
 			spread = (float) (Math.tan(0.0070 + 0.03 * s) * k);
 			fire = (float) (Math.tan(0.03 * s) * k);
 		}
-		CrosshairRenderer.draw(g, new CrosshairGeometry.Frame(spread, fire, 0, 0, h), cx, cy);
-		g.text(font, title, 10, 8, 0xFFFFFFFF, true);
-		g.text(font, status, 10, height - 40, 0xFFBFBFBF, true);
+		CrosshairRenderer.drawPreview(g, new CrosshairGeometry.Frame(spread, fire, 0, 0, h), Math.round(cx), Math.round(cy), tex,
+				(int) Math.round(px * gs), (int) Math.round(py * gs), (int) Math.round(pw * gs), (int) Math.round(ph * gs));
+
+		// the settings column: section headings and labels (scrolled, clipped), colour swatches
+		int rx = rowsX();
+		g.enableScissor(rx, rowsTop() - 2, rx + rowsW(), rowsBottom() + 2);
+		for (Row r : rows) {
+			int ly = rowsTop() + r.y() - scroll;
+			if (ly < rowsTop() - 10 || ly > rowsBottom()) {
+				continue;
+			}
+			if (r.section()) {
+				heading(g, r.text(), rx, ly, rowsW());
+			} else {
+				g.text(font, font.plainSubstrByWidth(r.text(), controlX() - rx - 8), rx, ly, TEXT, true);
+				if (r.swatch() != null) {
+					swatch(g, r.swatch(), controlX(), ly - 6);
+				}
+			}
+		}
+		g.disableScissor();
+		if (maxScroll() > 0) {
+			int track = rowsBottom() - rowsTop();
+			int bar = Math.max(16, track * track / (track + maxScroll()));
+			int by = rowsTop() + (track - bar) * scroll / maxScroll();
+			int sx = panelX + panelW() - 6;
+			g.fill(sx, rowsTop(), sx + 3, rowsBottom(), 0x30FFFFFF);
+			g.fill(sx, by, sx + 3, by + bar, 0xA0DCB45A);
+		}
+		g.text(font, status, panelX + 14 + 254, panelBottom() - 21, 0xFFBFBFBF, true);
+		super.extractRenderState(g, mouseX, mouseY, delta);
 		if (picker != null) {
 			picker.draw(g, font);
 		}
 		if (importing) {
-			int px = width / 2 - 150;
-			int py = height / 2 - 30;
+			int ix = width / 2 - 150;
+			int iy = height / 2 - 30;
 			g.fill(0, 0, width, height, 0x90000000);
-			g.fill(px, py, px + 300, py + 76, 0xF0101418);
-			g.outline(px, py, 300, 76, 0xFF3A4048);
-			g.text(font, "Import Crosshair Code", px + 8, py + 8, 0xFFFFFFFF, true);
+			g.fill(ix, iy, ix + 300, iy + 76, 0xF0121518);
+			g.outline(ix, iy, 300, 76, LINE);
+			g.fill(ix, iy, ix + 2, iy + 76, ACCENT);
+			g.text(font, "IMPORT CROSSHAIR CODE", ix + 8, iy + 8, ACCENT, true);
 			// the box and buttons draw again on top of the dimming
 			for (var child : children()) {
-				if (child instanceof AbstractWidget wdg && (wdg == codeBox || wdg.getY() == py + 48)) {
+				if (child instanceof AbstractWidget wdg && (wdg == codeBox || wdg.getY() == iy + 48)) {
 					wdg.extractRenderState(g, mouseX, mouseY, delta);
 				}
 			}
@@ -331,20 +545,18 @@ public final class CrosshairScreen extends Screen {
 
 	@Override
 	public boolean isPauseScreen() {
-		return false;
+		return true; // (singleplayer: the game waits, as in the options)
 	}
 
-	/** A slider bound to a cvar, showing CS2's value. */
+	/** A slider bound to a cvar, showing CS2's value (its label is the row's). */
 	private static final class CvarSlider extends AbstractSliderButton {
-		private final String label;
 		private final String cvar;
 		private final float min;
 		private final float max;
 		private final int decimals;
 
-		CvarSlider(int x, int y, int w, String label, String cvar, float min, float max, int decimals) {
+		CvarSlider(int x, int y, int w, String cvar, float min, float max, int decimals) {
 			super(x, y, w, 20, Component.empty(), (CrosshairSettings.get(cvar) - min) / (max - min));
-			this.label = label;
 			this.cvar = cvar;
 			this.min = min;
 			this.max = max;
@@ -364,7 +576,7 @@ public final class CrosshairScreen extends Screen {
 		@Override
 		protected void updateMessage() {
 			float v = current();
-			setMessage(Component.literal(label + ": " + (decimals == 0 ? Integer.toString(Math.round(v)) : String.format(java.util.Locale.ROOT, "%." + decimals + "f", v))));
+			setMessage(Component.literal(decimals == 0 ? Integer.toString(Math.round(v)) : String.format(java.util.Locale.ROOT, "%." + decimals + "f", v)));
 		}
 
 		@Override
@@ -492,8 +704,10 @@ public final class CrosshairScreen extends Screen {
 		}
 
 		void draw(GuiGraphicsExtractor g, net.minecraft.client.gui.Font f) {
-			g.fill(x - 6, y - 18, x + 228, y + SV + 42, 0xF0101418);
-			g.text(f, prefix.endsWith("outline") ? "Outline Color and Transparency" : "Crosshair Color", x, y - 13, 0xFFFFFFFF, true);
+			g.fill(x - 6, y - 18, x + 228, y + SV + 42, 0xF0121518);
+			g.outline(x - 6, y - 18, 234, SV + 60, LINE);
+			g.fill(x - 6, y - 18, x - 4, y + SV + 42, ACCENT);
+			g.text(f, prefix.endsWith("outline") ? "OUTLINE COLOR AND TRANSPARENCY" : "CROSSHAIR COLOR", x, y - 13, ACCENT, true);
 			int cells = 30;
 			float cs = SV / (float) cells;
 			for (int i = 0; i < cells; i++) {

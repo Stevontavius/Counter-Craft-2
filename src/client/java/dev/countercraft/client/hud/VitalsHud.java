@@ -26,14 +26,20 @@ import net.minecraft.world.item.Items;
  * Without kevlar, the Minecraft armor being worn shows instead (its chestplate / helmet, armor points as % of 20);
  * with neither, a faded chestplate and 0%.</li>
  * <li>Hunger: the drumstick (the hunger effect turns it green, like vanilla) and food as % of 20.</li>
+ * <li>Experience (in place of Minecraft's bar and level number over the hotbar): a bottle o' enchanting, the level in
+ * Minecraft's experience green and its progress to the next level as a bar under it.</li>
  * <li>Oxygen (when vanilla would show the bubbles: underwater or still catching breath): a bubble and air as %. At 0%
- * the bubble pops (vanilla's bursting bubble), then becomes Minecraft's warning sign, and the 0% flashes red.</li>
+ * the bubble pops (vanilla's bursting bubble), then becomes the warning triangle (⚠, the C4 warning's), and it and
+ * the 0% flash red.</li>
  * </ul>
  * Hidden where vanilla hides these bars (creative, spectator); hunger gives way to a ridden mount's health.
  */
 public final class VitalsHud {
 	private static final ItemStack CHEST = new ItemStack(Items.IRON_CHESTPLATE);
 	private static final ItemStack HELMET = new ItemStack(Items.IRON_HELMET);
+	private static final ItemStack BOTTLE = new ItemStack(Items.EXPERIENCE_BOTTLE);
+	/** Minecraft's experience green (its level number's). */
+	private static final int XP_GREEN = 0xFF80FF20;
 	/** CS2 HUD sizes at 1080p (panorama px): icon box, text size, gap between the three groups. */
 	private static final float ICON = 40f;
 	private static final float TEXT = 28f;
@@ -70,15 +76,15 @@ public final class VitalsHud {
 		float flash = 1f;
 		int soonest = Integer.MAX_VALUE;
 		for (dev.countercraft.gun.PlantedC4 bomb : p.level().getEntitiesOfClass(dev.countercraft.gun.PlantedC4.class,
-				p.getBoundingBox().inflate(dev.countercraft.gun.PlantedC4.BLAST_RADIUS))) {
+				p.getBoundingBox().inflate(dev.countercraft.gun.PlantedC4.BLAST_RADIUS * dev.countercraft.gun.PlantedC4.SURVIVAL_SCALE))) {
 			if (bomb.fuseAtBeep() < soonest) {
 				soonest = bomb.fuseAtBeep();
 				flash = bomb.warningFlash();
 			}
 		}
 		if (blast > 0f) {
-			// the warning triangle of the Zeus-in-water and GPU warnings, bold, in the heart's place
-			CsUi.text(g, "§l⚠", x + icon / 2, y + icon * 0.05f, ICON * 1.1f, h, Math.round(flash * 255) << 24 | warn, 0);
+			// the warning triangle of the Zeus-in-water and GPU warnings, plain (no bold, no shadow), in the heart's place
+			CsUi.text(g, "⚠", x + icon / 2, y + icon * 0.05f, ICON * 1.1f, h, Math.round(flash * 255) << 24 | warn, 0, false);
 		} else {
 			// vanilla layers the heart over its container (the outline)
 			sprite(g, Identifier.withDefaultNamespace("hud/heart/container" + (hardcore ? "_hardcore" : "") + (blink ? "_blinking" : "")), x, y, icon);
@@ -135,6 +141,19 @@ public final class VitalsHud {
 			x += CsUi.textWidth(food, TEXT, h) + 40 * k;
 		}
 
+		// experience
+		if (showsExperience(mc)) {
+			item(g, BOTTLE, x, y, icon, 1f);
+			x += icon + 10 * k;
+			String level = Integer.toString(p.experienceLevel);
+			CsUi.text(g, level, x, textY - 4 * k, TEXT, h, XP_GREEN, -1);
+			float bar = Math.max(CsUi.textWidth(level, TEXT, h), 40 * k);
+			int bx = Math.round(x), by = Math.round(y + icon - 5 * k), bh = Math.max(2, Math.round(4 * k));
+			g.fill(bx, by, Math.round(x + bar), by + bh, 0xA0000000);
+			g.fill(bx, by, Math.round(x + bar * Math.clamp(p.experienceProgress, 0f, 1f)), by + bh, XP_GREEN);
+			x += bar + 30 * k;
+		}
+
 		// oxygen
 		int air = p.getAirSupply();
 		int maxAir = p.getMaxAirSupply();
@@ -154,22 +173,23 @@ public final class VitalsHud {
 					// the bubble pops: vanilla's bursting bubble, growing as it bursts
 					float s = icon * (1f + (float) (t / POP_SECONDS) * 0.3f);
 					sprite(g, Identifier.withDefaultNamespace("hud/air_bursting"), x - (s - icon) / 2, y - (s - icon) / 2, s);
-				} else {
-					var pose = g.pose();
-					pose.pushMatrix();
-					pose.translate(x, y);
-					pose.scale(icon / 32f, icon / 32f);
-					g.blitSprite(RenderPipelines.GUI_TEXTURED, Identifier.withDefaultNamespace("world_list/warning"), 0, 0, 32, 32);
-					pose.popMatrix();
+				}
+				// it and the 0%, flashing red (fading in and out twice a second)
+				float pulse = 0.25f + 0.75f * (float) (0.5 + 0.5 * Math.cos(t * Math.PI * 4));
+				if (t >= POP_SECONDS) {
+					CsUi.text(g, "⚠", x + icon / 2, y + icon * 0.05f, ICON * 1.1f, h, Math.round(pulse * 255) << 24 | 0xFF3030, 0, false);
 				}
 				x += icon + 10 * k;
-				// 0%, flashing red (fades in and out twice a second)
-				float pulse = 0.25f + 0.75f * (float) (0.5 + 0.5 * Math.cos(t * Math.PI * 4));
 				CsUi.text(g, "0%", x, textY, TEXT, h, Math.round(pulse * 255) << 24 | 0xFF3030, -1);
 			}
 		} else {
 			emptySince = -1;
 		}
+	}
+
+	/** The vitals show your experience now (Minecraft's experience bar and level number give way to them). */
+	public static boolean showsExperience(Minecraft mc) {
+		return mc.player != null && mc.gameMode != null && mc.gameMode.canHurtPlayer() && mc.gameMode.hasExperience();
 	}
 
 	/** When the air ran out (-1: it hasn't), for the bubble's pop and the flashing 0%. */

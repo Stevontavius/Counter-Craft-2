@@ -13,13 +13,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 /**
  * Counter-Craft (hardcore co-op): players take a third of the damage other players deal them (guns, knives,
  * grenades, fire, melee), so friendly fire stops being an instant run-ender (the mod's own rule, not CS2's). A player
- * still picking their first team ({@link dev.countercraft.team.TeamLock}) isn't in the world yet and takes no damage.
+ * still picking their first team ({@link dev.countercraft.team.TeamLock}) isn't in the world yet and takes no damage;
+ * nor does one in Minecraft Retakes' freeze time, or from the world in a round's first seconds ({@code Match.spared}).
  */
 @Mixin(ServerPlayer.class)
 abstract class HardcorePvpMixin {
 	@Inject(method = "hurtServer", at = @At("HEAD"), cancellable = true)
 	private void countercraft$notSpawnedYet(final ServerLevel level, final DamageSource source, final float amount, final CallbackInfoReturnable<Boolean> cir) {
-		if (dev.countercraft.team.TeamLock.pending((ServerPlayer) (Object) this) && !source.is(net.minecraft.tags.DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+		ServerPlayer self = (ServerPlayer) (Object) this;
+		if (dev.countercraft.team.TeamLock.pending(self) && !source.is(net.minecraft.tags.DamageTypeTags.BYPASSES_INVULNERABILITY)
+				|| dev.countercraft.retakes.Match.spared(self, source)) {
 			cir.setReturnValue(false);
 		}
 	}

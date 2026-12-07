@@ -18,7 +18,7 @@ abstract class FirstPersonHandsMixin {
 	private void countercraft$viewmodel(final float partialTick, final PoseStack poseStack, final SubmitNodeCollector collector,
 			final PlayerRenderState player, final FirstPersonHandsAndItemsRenderState state, final CallbackInfo ci) {
 		var me = net.minecraft.client.Minecraft.getInstance().player;
-		if (dev.countercraft.client.death.DeathCam.active() || me != null && me.isDeadOrDying()) {
+		if (dev.countercraft.client.death.DeathCam.active() || me != null && me.isDeadOrDying() || dev.countercraft.client.retakes.TeamIntroScreen.active()) {
 			ci.cancel(); // dead: no viewmodel or hands (CS2 shows the death cam instead)
 			return;
 		}

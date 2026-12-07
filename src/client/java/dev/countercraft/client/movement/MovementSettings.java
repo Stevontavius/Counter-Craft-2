@@ -28,6 +28,22 @@ public final class MovementSettings {
 	public static boolean enabled = true;
 	/** Which CS2 movement keys stop you at a block edge, as sneaking does in Minecraft. */
 	public static EdgeGuard edgeGuard = EdgeGuard.BOTH;
+	/** What the mouse wheel does: switch items (Minecraft's), or jump (CS2's bind mwheeldown +jump, for bunny hops). */
+	public static ScrollWheel scrollWheel = ScrollWheel.ITEMS;
+
+	public enum ScrollWheel {
+		ITEMS("Switch Items"), JUMP("Jump");
+
+		public final String label;
+
+		ScrollWheel(String label) {
+			this.label = label;
+		}
+
+		public ScrollWheel next() {
+			return values()[(ordinal() + 1) % values().length];
+		}
+	}
 
 	public enum EdgeGuard {
 		CROUCH("Crouch"), WALK("Walk"), BOTH("Both"), NONE("None");
@@ -66,6 +82,11 @@ public final class MovementSettings {
 				} catch (IllegalArgumentException e) {
 					edgeGuard = EdgeGuard.BOTH;
 				}
+				try {
+					scrollWheel = ScrollWheel.valueOf(p.getProperty("scroll_wheel", "ITEMS"));
+				} catch (IllegalArgumentException e) {
+					scrollWheel = ScrollWheel.ITEMS;
+				}
 			} catch (IOException e) {
 				CounterCraft.LOG.warn("[countercraft] couldn't read {}: {}", f, e.toString());
 			}
@@ -78,6 +99,7 @@ public final class MovementSettings {
 		Properties p = new Properties();
 		p.setProperty("cs_movement", enabled ? "1" : "0");
 		p.setProperty("edge_guard", edgeGuard.name());
+		p.setProperty("scroll_wheel", scrollWheel.name());
 		try {
 			Files.createDirectories(f.getParent());
 			try (Writer w = Files.newBufferedWriter(f)) {

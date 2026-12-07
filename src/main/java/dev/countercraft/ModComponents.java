@@ -12,6 +12,9 @@ public final class ModComponents {
 	public static final DataComponentType<dev.countercraft.team.Refunds.Bought> BOUGHT = register("bought",
 			new DataComponentType.Builder<dev.countercraft.team.Refunds.Bought>().persistent(dev.countercraft.team.Refunds.Bought.CODEC)
 					.networkSynchronized(dev.countercraft.team.Refunds.Bought.STREAM_CODEC).build());
+	/** Bought from Minecraft Retakes' Minecraft Items tab ({@link dev.countercraft.retakes.McItems}). */
+	public static final DataComponentType<Boolean> MC_ITEM = register("mc_item",
+			new DataComponentType.Builder<Boolean>().persistent(Codec.BOOL).networkSynchronized(ByteBufCodecs.BOOL).build());
 	/** Rounds in the magazine. */
 	public static final DataComponentType<Integer> AMMO = register("ammo",
 			new DataComponentType.Builder<Integer>().persistent(Codec.INT).networkSynchronized(ByteBufCodecs.VAR_INT).build());

@@ -14,6 +14,8 @@ public record C4ActionPayload(int action, int target) implements CustomPacketPay
 	public static final int PLANT_START = 0;
 	public static final int PLANT_STOP = 1;
 	public static final int DEFUSE = 2;
+	/** Minecraft Retakes: use (E) held on hostage {@code target} (sent every tick while held: picking it up). */
+	public static final int HOSTAGE = 3;
 
 	public static final Type<C4ActionPayload> TYPE = new Type<>(CounterCraft.id("c4_action"));
 	public static final StreamCodec<ByteBuf, C4ActionPayload> CODEC = StreamCodec.composite(ByteBufCodecs.VAR_INT, C4ActionPayload::action,

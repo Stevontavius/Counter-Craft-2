@@ -21,6 +21,8 @@ public final class ViewmodelAnimator {
 	private float loopStart;
 	private float loopEnd;
 	private int loopsLeft;
+	/** Clip time to go on from once the loop section's last pass ends (-1: straight on). */
+	private float resumeAt = -1f;
 	/** Crossfade from the pose shown when the clip changed (CS2's animgraph blends transitions instead of snapping). */
 	private float[] blendFrom;
 	private long blendStart;
@@ -101,16 +103,109 @@ public final class ViewmodelAnimator {
 		startNanos = System.nanoTime();
 		nextEvent = 0;
 		loopsLeft = 0;
+		resumeAt = -1f;
 	}
 
-	/** Play {@code role}, running its [loopStart, loopEnd) section {@code passes} times in all (seconds of clip time). */
-	public void playLooped(String role, float loopStart, float loopEnd, int passes) {
+	/**
+	 * Play {@code role}, running its [loopStart, loopEnd) section {@code passes} times in all (seconds of clip time),
+	 * then going on from {@code resumeAt} (past loopEnd: what lies between is skipped, as the XM1014's reload since CS2's
+	 * 2026-11 update, which repeats its loop for 3, 2 and 1 shells before the outro).
+	 */
+	public void playLooped(String role, float loopStart, float loopEnd, int passes, float resumeAt) {
 		play(role, 1f);
 		if (clip != null && clip.name().equals(role) && loopEnd > loopStart) {
 			this.loopStart = loopStart;
 			this.loopEnd = loopEnd;
 			this.loopsLeft = Math.max(0, passes - 1);
+			this.resumeAt = resumeAt > loopEnd + 1e-3f ? resumeAt : -1f;
 		}
+	}
+
+	/** Keep looping the current clip's [start, end) section (seconds) until {@link #releaseHold}: a held inspect. */
+	public void hold(float start, float end) {
+		if (clip != null && end > start) {
+			loopStart = start;
+			loopEnd = end;
+			loopsLeft = Integer.MAX_VALUE;
+		}
+	}
+
+	/**
+	 * Hold the current clip (a held inspect): loop the part of it between {@code from} and {@code to} (fractions of it),
+	 * at least {@code minSeconds} long, whose ends' poses match best, so the jump back hardly shows. False (nothing
+	 * held) if the clip is already past that part.
+	 */
+	public boolean holdBestLoop(float from, float to, float minSeconds) {
+		if (clip == null) {
+			return false;
+		}
+		float[] l = loops.computeIfAbsent(clip, c -> bestLoop(c, from, to, minSeconds));
+		if (l == null || clipTime() >= l[1]) {
+			return false;
+		}
+		hold(l[0], l[1]);
+		return true;
+	}
+
+	/** Per clip: its best held loop (seconds), found once. */
+	private final java.util.Map<ViewmodelAsset.ClipData, float[]> loops = new java.util.IdentityHashMap<>();
+
+	/** The [start, end) frames in the clip's [from, to) whose poses differ least (every 2nd frame: plenty at 60 fps). */
+	private float[] bestLoop(ViewmodelAsset.ClipData c, float from, float to, float minSeconds) {
+		int n = asset.boneCount * 12;
+		float[] m = c.mats();
+		int lo = (int) (c.frames() * from), hi = Math.min(c.frames() - 1, (int) (c.frames() * to));
+		int min = Math.max(2, (int) (minSeconds * c.fps()));
+		int bestA = -1, bestB = -1;
+		double best = Double.MAX_VALUE;
+		for (int a = lo; a + min <= hi; a += 2) {
+			for (int b = a + min; b <= hi; b += 2) {
+				double d = 0;
+				for (int i = 0, oa = a * n, ob = b * n; i < n && d < best; i++) {
+					float x = m[oa + i] - m[ob + i];
+					d += x * x;
+				}
+				if (d < best) {
+					best = d;
+					bestA = a;
+					bestB = b;
+				}
+			}
+		}
+		return bestA < 0 ? null : new float[] {bestA / c.fps(), bestB / c.fps()};
+	}
+
+	/** Crossfade at a held loop's jump back (s): what little of a mismatch is left eases over. */
+	private static final float HOLD_BLEND = 0.12f;
+
+	/** A held section plays out: the clip runs on to its end. */
+	public void releaseHold() {
+		loopsLeft = 0;
+	}
+
+	/** A section is being held ({@link #hold}). */
+	public boolean holding() {
+		return loopsLeft > 1_000_000;
+	}
+
+	/** The current clip's length (seconds). */
+	public float duration() {
+		return clip == null ? 0f : clip.duration();
+	}
+
+	/** How many of the current clip's sound events whose sound's name has {@code part} in it have played so far. */
+	public int eventsPassed(String part) {
+		if (clip == null) {
+			return 0;
+		}
+		float t = clipTime();
+		int n = 0;
+		for (ViewmodelAsset.Event e : clip.events()) {
+			if (e.time() <= t && e.sound().getPath().contains(part)) {
+				n++;
+			}
+		}
+		return n;
 	}
 
 	/** Seconds into the current clip. */
@@ -131,6 +226,11 @@ public final class ViewmodelAnimator {
 				sound.accept(ev[nextEvent++].sound());
 			}
 			// back to the start of the loop section (its sounds, e.g. the shell going in, play again)
+			if (holding()) {
+				blendFrom = pose().clone();
+				blendStart = System.nanoTime();
+				blendSeconds = HOLD_BLEND;
+			}
 			startNanos += (long) ((loopEnd - loopStart) / rate * 1e9);
 			loopsLeft--;
 			t = time();
@@ -138,6 +238,17 @@ public final class ViewmodelAnimator {
 			while (nextEvent < ev.length && ev[nextEvent].time() < loopStart) {
 				nextEvent++;
 			}
+		}
+		if (loopsLeft == 0 && resumeAt > 0f && t >= loopEnd) {
+			while (nextEvent < ev.length && ev[nextEvent].time() < loopEnd) {
+				sound.accept(ev[nextEvent++].sound());
+			}
+			startNanos -= (long) ((resumeAt - loopEnd) / rate * 1e9);
+			t = time();
+			while (nextEvent < ev.length && ev[nextEvent].time() < resumeAt) {
+				nextEvent++; // (the skipped part's sounds)
+			}
+			resumeAt = -1f;
 		}
 		while (nextEvent < ev.length && ev[nextEvent].time() <= t) {
 			sound.accept(ev[nextEvent++].sound());

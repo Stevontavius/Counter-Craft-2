@@ -22,6 +22,10 @@
 		{
 			"config": "countercraft.client.mixins.json",
 			"environment": "client"
+		},
+		{
+			"config": "countercraft.iris.mixins.json",
+			"environment": "client"
 		}
 	],
 	"depends": {

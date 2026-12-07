@@ -137,7 +137,10 @@ public final class CsDrop {
 	/** G: drop the weapon in hand (CS mode: the selected CS slot; else a CS item in the Minecraft hand). */
 	public static void dropHeld(ServerPlayer p) {
 		if (CsInventory.active(p)) {
-			int slot = p.getInventory().getSelectedSlot();
+			int slot = CsInventory.heldSlot(p);
+			if (slot < 0) {
+				return; // (a Minecraft item in hand: what the Minecraft Items tab sold isn't dropped)
+			}
 			CsInventory.Data d = CsInventory.of(p);
 			ItemStack s = d.get(slot);
 			if (s.isEmpty() || slot == CsInventory.KNIFE) {
@@ -163,7 +166,7 @@ public final class CsDrop {
 	/** Walk-over pick-up: only into a free CS slot. True if taken. */
 	public static boolean walkOverPickup(ServerPlayer p, DroppedWeaponEntity e) {
 		ItemStack s = e.getItem();
-		if (!CsInventory.fits(p, s)) {
+		if (!CsInventory.fits(p, s) || dev.countercraft.retakes.Match.mayNotTake(p, s)) {
 			return false;
 		}
 		take(p, e);
@@ -182,6 +185,9 @@ public final class CsDrop {
 		}
 		ItemStack s = e.getItem();
 		int slot = CsInventory.slotFor(s);
+		if (dev.countercraft.retakes.Match.mayNotTake(p, s)) {
+			return; // Minecraft Retakes: a Counter-Terrorist can't carry the bomb
+		}
 		if (!CsInventory.active(p)) {
 			stash(p, e);
 			return;

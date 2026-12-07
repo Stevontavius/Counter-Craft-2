@@ -7,8 +7,6 @@ import com.google.gson.JsonParser;
 import dev.countercraft.CounterCraft;
 import dev.countercraft.client.loadout.CsUi;
 import dev.countercraft.client.loadout.MusicKit;
-import java.io.ByteArrayInputStream;
-import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -29,15 +27,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Inventory Grabber: reads a Steam profile's public CS2 inventory without an API key.
+ * Reads the linked Steam account's profile and public CS2 inventory without an API key, and the inventory pages the
+ * player pastes from their own browser (with their trade-protected items: {@link #parse}).
  *
  * <ul>
  * <li>Profile: steamcommunity.com/profiles/&lt;id64&gt;/?xml=1 or /id/&lt;vanity&gt;/?xml=1 (name, SteamID64, avatar).</li>
  * <li>Steam level: the profile page's friendPlayerLevelNum.</li>
  * <li>Inventory: steamcommunity.com/inventory/&lt;id64&gt;/730/2 (public inventories only; Steam rate-limits it). Items
- * traded in the last 7 days aren't in it: Steam shows trade-protected items to their owner only.</li>
- * <li>Value: Skinport's public price list (api.skinport.com/v1/items, one Brotli request for every CS2 item;
- * suggested price in USD), cached for 10 minutes. Skinport's prices, not the Steam Community Market's.</li>
+ * traded in the last 7 days aren't in it: Steam shows trade-protected items (context 16) to their owner only, so the
+ * player opens that page in their own browser and pastes it in.</li>
  * </ul>
  * Items map to unlocks ({@link SkinsConfig} keys) by their market names. Doppler / Gamma Doppler phases share one
  * market name, so all phases of the name unlock (approximation: the phase isn't in the public inventory data).
@@ -46,7 +44,10 @@ public final class SteamGrabber {
 	public record Item(String marketName, String type, int count) {
 	}
 
-	/** note: why the inventory couldn't be read (null if it was); PRIVATE_INVENTORY for a private one. */
+	/**
+	 * note: why the inventory couldn't be read (null if it was, or wasn't asked for); PRIVATE_INVENTORY for a private
+	 * one, RATE_LIMITED while Steam is rate-limiting this connection.
+	 */
 	public record Profile(String id64, String name, String avatarUrl, int level, List<Item> items, String note) {
 		public boolean inventoryPrivate() {
 			return PRIVATE_INVENTORY.equals(note);
@@ -54,6 +55,8 @@ public final class SteamGrabber {
 	}
 
 	public static final String PRIVATE_INVENTORY = "private inventory";
+	/** The inventory wasn't read: Steam is rate-limiting this connection. */
+	public static final String RATE_LIMITED = "rate limited";
 
 	/** The profile itself is private (or friends-only): nothing is fetched. */
 	public static final class PrivateProfileException extends RuntimeException {
@@ -65,8 +68,6 @@ public final class SteamGrabber {
 	private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15))
 			.followRedirects(HttpClient.Redirect.NORMAL).build();
 	private static final String UA = "Mozilla/5.0 (CounterCraft2 Minecraft mod; inventory viewer)";
-	private static Map<String, Double> prices;
-	private static long pricesAt;
 
 	private SteamGrabber() {
 	}
@@ -110,8 +111,28 @@ public final class SteamGrabber {
 		return m.find() ? m.group(1).trim() : null;
 	}
 
+	/**
+	 * Steam answered 429 (too many requests from this connection) until this time: no inventory read before then.
+	 * Steam's inventory pages are rate-limited per connection, and asking again while limited keeps the limit on.
+	 */
+	private static volatile long limitedUntil;
+
+	/** Seconds until Steam's rate limit lifts (0: not limited). */
+	public static int limitedSeconds() {
+		return (int) Math.max(0, (limitedUntil - System.currentTimeMillis() + 999) / 1000);
+	}
+
 	/** Fetch a profile and its CS2 inventory (off the render thread). */
 	public static CompletableFuture<Profile> fetch(String input) {
+		return fetch(input, true);
+	}
+
+	/** A profile without its inventory (name, avatar, level: the title screen's card, My CS2 Stats). */
+	public static CompletableFuture<Profile> profile(String input) {
+		return fetch(input, false);
+	}
+
+	private static CompletableFuture<Profile> fetch(String input, boolean withInventory) {
 		return CompletableFuture.supplyAsync(() -> {
 			try {
 				String base = profileUrl(input);
@@ -141,10 +162,13 @@ public final class SteamGrabber {
 				}
 				List<Item> items = new ArrayList<>();
 				String note = null;
-				try {
-					items = inventory(id64);
-				} catch (Exception e) {
-					note = "private".equals(e.getMessage()) ? PRIVATE_INVENTORY : "Inventory unavailable (" + e.getMessage() + ")";
+				if (withInventory) {
+					try {
+						items = inventory(id64);
+					} catch (Exception e) {
+						note = "private".equals(e.getMessage()) ? PRIVATE_INVENTORY : e.getMessage();
+						CounterCraft.LOG.info("[countercraft] steam inventory not read: {}", e.getMessage());
+					}
 				}
 				return new Profile(id64, name, avatar, level, items, note);
 			} catch (RuntimeException e) {
@@ -155,8 +179,38 @@ public final class SteamGrabber {
 		});
 	}
 
-	/** The inventory (context 2: trade-protected items can't be read, see SteamInventory.TRADE_PROTECTED). */
+	/** One inventory page's CS2 items into {@code counts} (and how many sat in the trade-protected context 16). */
+	private static void read(JsonObject j, Map<String, Integer> counts, Map<String, String> types, int[] tradeProtected) {
+		Map<String, String> byClass = new HashMap<>();
+		if (j.has("descriptions")) {
+			for (JsonElement e : j.getAsJsonArray("descriptions")) {
+				JsonObject d = e.getAsJsonObject();
+				if (!d.has("market_hash_name") || d.has("appid") && d.get("appid").getAsInt() != 730) {
+					continue;
+				}
+				byClass.put(d.get("classid").getAsString() + "_" + d.get("instanceid").getAsString(), d.get("market_hash_name").getAsString());
+				types.put(d.get("market_hash_name").getAsString(), d.has("type") ? d.get("type").getAsString() : "");
+			}
+		}
+		if (j.has("assets")) {
+			for (JsonElement e : j.getAsJsonArray("assets")) {
+				JsonObject a = e.getAsJsonObject();
+				String name = byClass.get(a.get("classid").getAsString() + "_" + a.get("instanceid").getAsString());
+				if (name != null) {
+					counts.merge(name, a.has("amount") ? a.get("amount").getAsInt() : 1, Integer::sum);
+					if (tradeProtected != null && a.has("contextid") && "16".equals(a.get("contextid").getAsString())) {
+						tradeProtected[0]++;
+					}
+				}
+			}
+		}
+	}
+
+	/** The inventory (context 2: trade-protected items only come pasted, see {@link #parse}). */
 	private static List<Item> inventory(String id64) throws Exception {
+		if (limitedSeconds() > 0) {
+			throw new IllegalStateException(RATE_LIMITED);
+		}
 		Map<String, Integer> counts = new LinkedHashMap<>();
 		Map<String, String> types = new HashMap<>();
 		inventory(id64, "2", counts, types);
@@ -174,7 +228,8 @@ public final class SteamGrabber {
 				throw new IllegalStateException("private");
 			}
 			if (r.statusCode() == 429) {
-				throw new IllegalStateException("Steam rate limit, try again later");
+				limitedUntil = System.currentTimeMillis() + 2 * 60 * 1000L;
+				throw new IllegalStateException(RATE_LIMITED);
 			}
 			if (r.statusCode() / 100 != 2) {
 				throw new IllegalStateException("HTTP " + r.statusCode());
@@ -206,47 +261,46 @@ public final class SteamGrabber {
 		}
 	}
 
-	/** Skinport's suggested prices (USD) by market name, fetched once per 10 minutes. */
-	public static CompletableFuture<Map<String, Double>> prices() {
-		if (prices != null && System.currentTimeMillis() - pricesAt < 600_000) {
-			return CompletableFuture.completedFuture(prices);
-		}
-		return CompletableFuture.supplyAsync(() -> {
-			try {
-				HttpResponse<byte[]> r = get("https://api.skinport.com/v1/items?app_id=730&currency=USD", "br");
-				if (r.statusCode() / 100 != 2) {
-					throw new IllegalStateException("Skinport HTTP " + r.statusCode());
-				}
-				byte[] body = r.body();
-				var in = r.headers().firstValue("content-encoding").orElse("").contains("br")
-						? new org.brotli.dec.BrotliInputStream(new ByteArrayInputStream(body)) : new ByteArrayInputStream(body);
-				JsonArray a = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonArray();
-				Map<String, Double> m = new HashMap<>();
-				for (JsonElement e : a) {
-					JsonObject o = e.getAsJsonObject();
-					JsonElement p = o.get("suggested_price");
-					if (p != null && !p.isJsonNull()) {
-						m.put(o.get("market_hash_name").getAsString(), p.getAsDouble());
-					}
-				}
-				prices = m;
-				pricesAt = System.currentTimeMillis();
-				return m;
-			} catch (RuntimeException e) {
-				throw e;
-			} catch (Exception e) {
-				throw new IllegalStateException(e.getMessage(), e);
-			}
-		});
+	/** What a pasted inventory page held: its items (with how many were trade-protected), or why it couldn't be read. */
+	public record Pasted(List<Item> items, int tradeProtected, String error) {
 	}
 
-	/** Total value of the items at these prices (items without a price count 0). */
-	public static double value(List<Item> items, Map<String, Double> prices) {
-		double v = 0;
-		for (Item i : items) {
-			v += prices.getOrDefault(i.marketName(), 0.0) * i.count();
+	/**
+	 * An inventory page the player copied from their own browser (steamcommunity.com/inventory/&lt;id&gt;/730/2 or /16, signed
+	 * in to Steam there: the trade-protected context 16 is shown to its owner only). Nothing of theirs but that text is
+	 * used: CC2 never touches their browser, session or account.
+	 */
+	public static Pasted parse(String text) {
+		String t = text == null ? "" : text.strip();
+		if (t.isEmpty()) {
+			return new Pasted(List.of(), 0, "Nothing is copied yet: copy Steam's page in your browser first (the steps above).");
 		}
-		return v;
+		if (t.equals("null")) {
+			// what Steam sends while it's rate-limiting the connection (the browser shows just that)
+			return new Pasted(List.of(), 0, "Steam's page only says \"null\": Steam is limiting your connection for now. Wait a few minutes, "
+					+ "reload the page, and copy it again.");
+		}
+		String bad = "That isn't all of Steam's inventory page. Copy it again: Firefox, click Raw Data then Copy; Chrome or Edge, click the page, "
+				+ "then Ctrl+A and Ctrl+C.";
+		JsonObject j;
+		try {
+			// (the JSON alone: a browser may copy a label with it, such as Chrome's "Pretty-print")
+			j = JsonParser.parseString(t.substring(t.indexOf('{'), t.lastIndexOf('}') + 1)).getAsJsonObject();
+		} catch (Exception e) {
+			return new Pasted(List.of(), 0, bad);
+		}
+		if (!j.has("assets") || !j.has("descriptions")) {
+			// nothing in that context, or signed out (or the wrong account): Steam answers with no items at all
+			return new Pasted(List.of(), 0, j.has("success") ? "That page lists no items: none of yours are in it (nothing trade-protected "
+					+ "right now?), or your browser isn't signed in to Steam as you." : bad);
+		}
+		Map<String, Integer> counts = new LinkedHashMap<>();
+		Map<String, String> types = new HashMap<>();
+		int[] protectedCount = {0};
+		read(j, counts, types, protectedCount);
+		List<Item> out = new ArrayList<>();
+		counts.forEach((n, c) -> out.add(new Item(n, types.getOrDefault(n, ""), c)));
+		return new Pasted(out, protectedCount[0], null);
 	}
 
 	// ---------------------------------------------------------------- unlocks

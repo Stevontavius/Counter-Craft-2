@@ -39,9 +39,12 @@ public final class RoundCycle {
 		return Math.floorMod(mc.level.getOverworldClockTime(), DayCycle.DAY);
 	}
 
-	/** In the buy phase now (always true outside Counter-Craft, where buying is free). */
+	/** In the buy phase now (always true outside Counter-Craft, where buying is free; Minecraft Retakes: its round's). */
 	public static boolean buyPhase() {
 		Minecraft mc = Minecraft.getInstance();
+		if (dev.countercraft.client.retakes.RetakesClient.inMatch()) {
+			return dev.countercraft.client.retakes.RetakesClient.buyLeft() > 0;
+		}
 		return !on(mc) || timeOfDay(mc) < DayCycle.BUY_TICKS;
 	}
 
@@ -177,6 +180,9 @@ public final class RoundCycle {
 	/** Above the money: BUY PHASE (green) or the countdown to the next one. Null outside Counter-Craft. */
 	public static String phaseText() {
 		Minecraft mc = Minecraft.getInstance();
+		if (dev.countercraft.client.retakes.RetakesClient.inMatch()) {
+			return buyPhase() ? "BUY PHASE" : null; // (Minecraft Retakes: its time left is under the round's clock)
+		}
 		if (!on(mc)) {
 			return null;
 		}

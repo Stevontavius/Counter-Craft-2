@@ -23,8 +23,16 @@ final class Tools {
 	record Tool(String name, String license, String url, long bytes, String dir) {
 	}
 
+	/**
+	 * The Source 2 Viewer release the converter needs: Counter-Strike 2's update of November 2026 changed its KV3 files
+	 * (20.0 failed on scripts/weapons.vdata_c), so an older copy in tools/vrf (no VERSION_FILE, or another release in it)
+	 * counts as missing and is downloaded again.
+	 */
+	static final String VRF_RELEASE = "21.2";
+	static final String VERSION_FILE = "cc2-release.txt";
 	static final Tool VRF = new Tool("Source 2 Viewer", "MIT License",
-			"https://github.com/ValveResourceFormat/ValveResourceFormat/releases/download/20.0/cli-windows-x64.zip", 52_735_867L, "tools/vrf");
+			"https://github.com/ValveResourceFormat/ValveResourceFormat/releases/download/" + VRF_RELEASE + "/cli-windows-x64.zip",
+			67_735_296L, "tools/vrf");
 	static final Tool FFMPEG = new Tool("FFmpeg", "GNU General Public License v3",
 			"https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip", 200_232_791L, "tools/ffmpeg-dist");
 	static final Tool UV = new Tool("uv", "Apache License 2.0 or MIT License",
@@ -41,7 +49,7 @@ final class Tools {
 		}
 		Path dir = repo.resolve(t.dir());
 		if (t == VRF) {
-			return Files.isRegularFile(dir.resolve("Source2Viewer-CLI.exe"));
+			return Files.isRegularFile(dir.resolve("Source2Viewer-CLI.exe")) && !outdated(repo, t);
 		}
 		if (t == FFMPEG) {
 			try (var s = Files.list(dir)) {
@@ -51,6 +59,18 @@ final class Tools {
 			}
 		}
 		return uv(repo) != null;
+	}
+
+	/** Is an older release than this installer's there (Source 2 Viewer: CS2's files moved on since)? */
+	static boolean outdated(Path repo, Tool t) {
+		if (t != VRF || repo == null || !Files.isRegularFile(repo.resolve(t.dir()).resolve("Source2Viewer-CLI.exe"))) {
+			return false;
+		}
+		try {
+			return !Files.readString(repo.resolve(t.dir()).resolve(VERSION_FILE)).strip().equals(VRF_RELEASE);
+		} catch (IOException e) {
+			return true;
+		}
 	}
 
 	/** uv: the one in tools/uv, else one installed on its own (on PATH, or where its installer puts it); null: none. */
@@ -104,6 +124,9 @@ final class Tools {
 			}
 		} finally {
 			Files.deleteIfExists(zip);
+		}
+		if (t == VRF) {
+			Files.writeString(dir.resolve(VERSION_FILE), VRF_RELEASE);
 		}
 		if (!present(repo, t)) {
 			throw new IOException(t.name() + " isn't where it should be after unpacking the download");

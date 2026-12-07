@@ -182,6 +182,8 @@ public final class CcInstaller extends JComponent {
 	private Path out;
 	private Path built;
 	private int audio;
+	/** Sodium + Iris (for CC2 Shaders) from Modrinth into the mods folder: optional, off unless ticked (or the install has them). */
+	private boolean shaderMods;
 	private int launcher = -1;
 	private Path prism;
 	private Path multimc;
@@ -909,6 +911,7 @@ public final class CcInstaller extends JComponent {
 		Path dir = f.gameDir();
 		mode = UPDATE;
 		existing = dir;
+		shaderMods = Install.shaderModsOf(dir.resolve(Install.RECORD));
 		if (Install.PORTABLE.equals(Install.launcherOf(dir))) {
 			launcher = PORTABLE;
 			portable = dir;
@@ -1025,14 +1028,11 @@ public final class CcInstaller extends JComponent {
 		return y + h + 8;
 	}
 
-	/** The license texts: Counter-Craft 2's (PolyForm Noncommercial 1.0.0, its LICENSE), Brotli's (MIT) and Fabric API's (Apache 2.0, from its own jar). */
+	/** The license texts: Counter-Craft 2's (PolyForm Noncommercial 1.0.0, its LICENSE) and Fabric API's (Apache 2.0, from its own jar). */
 	private static List<String> licenseTexts() {
 		List<String> out = new ArrayList<>();
-		List<String> mit = resource("/legal/mit.txt");
 		out.add("# Counter-Craft 2: PolyForm Noncommercial License 1.0.0");
 		out.addAll(resource("/legal/LICENSE"));
-		out.add("# Brotli decoder (org.brotli:dec): MIT License");
-		mit.forEach(l -> out.add(l.replace("{COPYRIGHT}", "2009, 2010, 2013-2016 by the Brotli Authors")));
 		out.add("# Fabric API: Apache License 2.0");
 		String apache = Install.inBundledJar("fabric-api", "LICENSE-fabric-api");
 		out.addAll(apache == null ? List.of("(its license file wasn't found in the bundled Fabric API)") : apache.lines().map(String::stripTrailing).toList());
@@ -1175,24 +1175,40 @@ public final class CcInstaller extends JComponent {
 		if (fixed) {
 			y = line(g, "The pack you picked was built with these weapon sounds. To change them, build a new pack.", y, DIM);
 		}
+		y = section(g, "Shaders (optional)", y + 4);
+		int half = (BW - 12) / 2;
+		String[] sn = {"No shader mods", "Sodium + Iris"};
+		String[] sd = {"Minecraft's own renderer. You can add them later by running the installer again.",
+				"For CC2 Shaders, Counter-Craft 2's CS:GO-style shaders: off until you turn them on in game (Options > Shaders)."};
+		int shh = Math.max(choiceH(sd[0], half), choiceH(sd[1], half));
+		for (int i = 0; i < 2; i++) {
+			boolean pick = i == 1;
+			choice(g, PAD + i * (half + 12), y, half, shh, 1, shaderMods == pick, true, sn[i], sd[i],
+					pick ? List.of(new Chip("FROM MODRINTH", DIM)) : List.of(), () -> shaderMods = pick,
+					pick ? "Downloads Sodium " + Install.SODIUM_VERSION + " and Iris " + Install.IRIS_VERSION + " from Modrinth into the mods "
+							+ "folder (their own licenses; about 5 MB). Shaders need Minecraft's OpenGL graphics API."
+							: "Install without Sodium and Iris. An install that has them from Counter-Craft 2 has them taken out.");
+		}
+		y += shh + 8;
 		return y;
 	}
 
 	/** A tool's card: found / needed, its license, and Download (or how the download is going). */
 	private int tool(Graphics2D g, int y, Tools.Tool t) {
 		boolean have = toolHave.getOrDefault(t, false);
+		boolean old = !have && Tools.outdated(repo, t);
 		String state = toolState.get(t);
 		int h = 52;
 		card(g, PAD, y, BW, h, have ? GOOD : WARN);
 		hit(PAD, y, BW, h, null, have ? t.name() + " is on this PC." : t.name() + " (" + t.license() + "): " + t.url()); // under the button
 		text(g, t.name(), PAD + 16, y + 22, TEXT, STRONG);
-		chip(g, have ? "FOUND" : "NEEDED", PAD + 16 + tw(t.name(), STRONG) + 10, y + 9, have ? GOOD : WARN);
+		chip(g, have ? "FOUND" : old ? "UPDATE NEEDED" : "NEEDED", PAD + 16 + tw(t.name(), STRONG) + 10, y + 9, have ? GOOD : WARN);
 		String host = t.url().replaceFirst("https://github.com/([^/]+/[^/]+)/.*", "github.com/$1");
 		text(g, fit(t.license() + "   ·   from " + host, BW - 260, SMALL), PAD + 16, y + 41, DIM, SMALL);
 		if (state != null && !state.startsWith("Failed")) {
 			text(g, state, PAD + BW - 16 - tw(state, STRONG), y + 31, ACCENT, STRONG);
 		} else if (!have) {
-			String label = state != null ? "TRY AGAIN" : String.format("DOWNLOAD (%d MB)", Math.round(t.bytes() / 1e6));
+			String label = state != null ? "TRY AGAIN" : String.format(old ? "UPDATE (%d MB)" : "DOWNLOAD (%d MB)", Math.round(t.bytes() / 1e6));
 			button(g, PAD + BW - 12 - 200, y + 11, 200, 30, label, ACCENT, true, () -> download(t),
 					"Download " + t.name() + " (" + Math.round(t.bytes() / 1e6) + " MB) from " + t.url());
 			if (state != null) {
@@ -1438,7 +1454,8 @@ public final class CcInstaller extends JComponent {
 		String where = target() == null ? "" : target().toString();
 		y = planRow(g, y, n++, (existing != null ? "Update Counter-Craft 2 in " : "Install Counter-Craft 2 into ") + (launcher < 0 ? "..." : LAUNCHERS[launcher]),
 				where, dur(installSeconds()));
-		y = planRow(g, y, n, "Check the installation", "The mod, Fabric API" + (mode == SKIP ? "" : ", the asset pack") + ", options.txt"
+		y = planRow(g, y, n, "Check the installation", "The mod, Fabric API" + (shaderMods ? ", Sodium, Iris" : "")
+				+ (mode == SKIP ? "" : ", the asset pack") + ", options.txt"
 				+ (launcher == PORTABLE ? " and the install's record." : " and the launcher's own files."), dur(CHECK_SECONDS));
 		fill(g, PAD, y + 2, BW, 1, LINE);
 		text(g, "Total", PAD + 16, y + 24, TEXT, STRONG);
@@ -2080,7 +2097,9 @@ public final class CcInstaller extends JComponent {
 		for (Tools.Tool t : Tools.ALL) {
 			toolHave.put(t, Tools.present(repo, t));
 			if (builds() && !toolHave.get(t)) {
-				p.add(new Problem(SOURCE, t.name() + " is needed to build the pack: press Download next to it on the Counter-Strike page."));
+				p.add(new Problem(SOURCE, Tools.outdated(repo, t)
+						? t.name() + " needs an update to read Counter-Strike 2's current files: press Update next to it on the Counter-Strike page."
+						: t.name() + " is needed to build the pack: press Download next to it on the Counter-Strike page."));
 			}
 		}
 		if (mode == BUILD && out == null) {
@@ -2361,6 +2380,7 @@ public final class CcInstaller extends JComponent {
 			if (!bad.isEmpty()) {
 				throw new IOException("The asset pack isn't complete: " + String.join(", ", bad) + ".");
 			}
+			Install.shaderMods = shaderMods;
 			stage = "the install";
 			begin(-1, installStage(into, to));
 			log("Installing into " + LAUNCHERS[to] + ":");

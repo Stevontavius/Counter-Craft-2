@@ -1,4 +1,4 @@
-# COUNTER-CRAFT 2 — BETA 1.3.1
+# COUNTER-CRAFT 2 — BETA 1.4
 A free, fan-made Minecraft mod that brings Counter-Strike 2's weapons, movement and style into survival Minecraft.
 Made by Steven. The mod's own code is released under the PolyForm Noncommercial License 1.0.0 (polyformproject.org/licenses/noncommercial/1.0.0): free for any noncommercial use, not for commercial use. It comes "as is", without warranty of any kind.
 
@@ -37,9 +37,9 @@ Counter-Craft 2 is not a Steam or Valve service, and linking it is not an agreem
 # WHAT IS READ FROM YOUR ACCOUNT
 Only public pages, with no login and no API key:
 - Your public Steam profile (steamcommunity.com/profiles/<id>): display name, avatar picture, Steam level, and CS2 hours when your profile lists them.
-- Your public CS2 inventory (steamcommunity.com/inventory/<id>/730/2): the names of the CS2 items you own. Items traded to you in the last 7 days aren't in it until their trade protection ends: Steam shows trade-protected items to their owner only. This is used to unlock the same skins, agents, knives, gloves and music kits in Counter-Craft 2, and for the Genuine Skins check mark.
+- Your public CS2 inventory (steamcommunity.com/inventory/<id>/730/2): the names of the CS2 items you own. This is used to unlock the same skins, agents, knives, gloves and music kits in Counter-Craft 2, and for the Genuine Skins check mark.
+- Items traded to you in the last 7 days are trade-protected: Steam shows them to you only, signed in. To add them, Skins Options opens that page (steamcommunity.com/inventory/<id>/730/16) in your own browser, and you copy it and press Paste. Counter-Craft 2 only reads the text you paste: it never opens, reads or uses your browser, cookies or Steam session.
 - Your public match stats from Leetify (api-public.cs-prod.leetify.com): ranks, ratings, win rates and recent matches, for My CS2 Stats. This only works if Leetify has your profile.
-- Item prices from Skinport's public price list (api.skinport.com), to show what an inventory is worth. Nothing about you is sent to Skinport.
 If your profile or inventory is private, nothing is read, and the game tells you so.
 How often: when you link, when you press Refresh stats or Refresh inventory, when you join a world, about every 10 minutes while you play, and every 5 minutes while your profile card is on the title screen. In a world, Refresh inventory can be used at most once every 30 seconds.
 
@@ -71,4 +71,4 @@ In a world's save, or on a server:
 - To stop all public reads at any time, set your Steam profile and inventory to private.
 
 # OTHER PLAYERS' SKINS
-Skins Options can copy any public inventory by its Steam profile link. This reads only what that profile already shows the public. Using an inventory that isn't yours turns off your Genuine check mark.
+Skins Options loads only your own linked account's inventory: there's no way to load someone else's by a profile link.

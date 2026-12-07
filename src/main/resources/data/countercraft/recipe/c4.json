@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "CRC",
+    "STS",
+    "IKR"
+  ],
+  "key": {
+    "C": "minecraft:copper_ingot",
+    "R": "minecraft:redstone",
+    "S": "minecraft:slime_ball",
+    "T": "minecraft:tnt",
+    "I": "minecraft:iron_ingot",
+    "K": "minecraft:clock"
+  },
+  "result": {
+    "count": 1,
+    "id": "countercraft:c4"
+  }
+}

@@ -42,8 +42,10 @@ abstract class PlayerFallMixin {
 				* self.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.FALL_DAMAGE_MULTIPLIER) * Ballistics.CS_TO_MC);
 		if (damage > 0f) {
 			self.hurtServer(level, source, damage);
-			// CS2's Player.DamageFall
-			level.playSound(null, self.getX(), self.getY(), self.getZ(), SoundEvent.createVariableRangeEvent(CounterCraft.id("player.damagefall")),
+			// CS2's Player.DamageFall (Player.DamageFall.Fem for an agent with a female voice)
+			String voice = dev.countercraft.team.Cosmetics.of(self).voice();
+			String sound = voice != null && voice.contains("_fem") ? "player.damagefall.fem" : "player.damagefall";
+			level.playSound(null, self.getX(), self.getY(), self.getZ(), SoundEvent.createVariableRangeEvent(CounterCraft.id(sound)),
 					SoundSource.PLAYERS, 1f, 1f);
 		}
 		cir.setReturnValue(damage > 0f);

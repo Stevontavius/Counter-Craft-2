@@ -36,8 +36,6 @@ public final class AgentAnimator {
 		public boolean silenced;
 		public float ammo = 1f;
 		public float flashed;
-		/** First person (own legs): keep the spine at its rest orientation, no aim; the torso can't lean or twist. */
-		public boolean uprightTorso;
 		/** CS2 m_flDeployDuration of the held weapon (how long its draw plays). */
 		public float deploySeconds = 1f;
 		/** Defusing a planted C4 (CS2's is_defusing pose). */
@@ -86,6 +84,77 @@ public final class AgentAnimator {
 	public float aimYaw() {
 		return aimYaw;
 	}
+	/**
+	 * CS2's hit flinches (its graph's BodyFlinch and HeadFlinch layers): the flinch playing ("" none), how long it holds
+	 * (its clip's length), and a restart for the next update (a new hit while one plays starts it over).
+	 */
+	private String flinchBody = "";
+	private String flinchHead = "";
+	private float flinchBodyLeft;
+	private float flinchHeadLeft;
+	private boolean flinchBodyRestart;
+	private boolean flinchHeadRestart;
+
+	/**
+	 * A hit (CS2's hit group, Hitboxes) from {@code fromX, fromZ} (world, from the player towards where it came from):
+	 * the flinch for that part of the body, from that side of it (CS2's flinch types: north from the front, south from
+	 * behind, east from the right, west from the left).
+	 */
+	public void flinch(int group, double fromX, double fromZ) {
+		double yr = Math.toRadians(bodyYaw);
+		double front = fromX * -Math.sin(yr) + fromZ * Math.cos(yr);
+		double left = fromX * Math.cos(yr) + fromZ * Math.sin(yr);
+		String side = Math.abs(front) >= Math.abs(left) ? (front >= 0 ? "north" : "south") : (left >= 0 ? "west" : "east");
+		String clipSide = switch (side) {
+			case "south" -> "_rear";
+			case "east" -> "_right";
+			case "west" -> "_left";
+			default -> "";
+		};
+		if (group == dev.countercraft.gun.Hitboxes.HEAD || group == dev.countercraft.gun.Hitboxes.NECK) {
+			flinchHeadRestart = !flinchHead.isEmpty();
+			flinchHead = "flinch_head_" + side;
+			flinchHeadLeft = clipSeconds("shared/flinch_head" + clipSide);
+			return;
+		}
+		String type;
+		String clip;
+		switch (group) {
+			case dev.countercraft.gun.Hitboxes.STOMACH -> {
+				type = "flinch_body_stomach_" + (front >= 0 ? "north" : "south");
+				clip = "shared/flinch_stomach" + (front >= 0 ? "" : "_rear");
+			}
+			case dev.countercraft.gun.Hitboxes.LEFT_ARM -> {
+				type = "flinch_body_arm_left";
+				clip = "shared/flinch_arm_left";
+			}
+			case dev.countercraft.gun.Hitboxes.RIGHT_ARM -> {
+				type = "flinch_body_arm_right";
+				clip = "shared/flinch_arm_right";
+			}
+			case dev.countercraft.gun.Hitboxes.LEFT_LEG -> {
+				type = "flinch_body_leg_left";
+				clip = "shared/flinch_leg_left";
+			}
+			case dev.countercraft.gun.Hitboxes.RIGHT_LEG -> {
+				type = "flinch_body_leg_right";
+				clip = "shared/flinch_leg_right";
+			}
+			default -> {
+				type = "flinch_body_chest_" + side;
+				clip = "shared/flinch_chest" + clipSide;
+			}
+		}
+		flinchBodyRestart = !flinchBody.isEmpty();
+		flinchBody = type;
+		flinchBodyLeft = clipSeconds(clip);
+	}
+
+	private float clipSeconds(String clip) {
+		AgentClip c = data.clip(clip);
+		return c != null && c.duration > 0 ? c.duration : 0.5f;
+	}
+
 	/** Seconds into a procedural punch, or negative when none is playing. */
 	private float punchT = -1f;
 	private float aimPitch;
@@ -185,6 +254,20 @@ public final class AgentAnimator {
 		params.set("attack_type", attackType);
 		params.set("action_reset", actionReset);
 		actionReset = false;
+		flinchBodyLeft -= dt;
+		flinchHeadLeft -= dt;
+		if (flinchBodyLeft <= 0f) {
+			flinchBody = "";
+		}
+		if (flinchHeadLeft <= 0f) {
+			flinchHead = "";
+		}
+		params.set("flinch_body_type", flinchBody);
+		params.set("flinch_head_type", flinchHead);
+		params.set("flinch_body_restart", flinchBodyRestart);
+		params.set("flinch_head_restart", flinchHeadRestart);
+		flinchBodyRestart = false;
+		flinchHeadRestart = false;
 
 		boolean applyPending = pendingAction != null;
 		if (graph != null) {
@@ -203,10 +286,8 @@ public final class AgentAnimator {
 		pose.r[3] = data.skeleton().refR[3];
 		pose.t[0] = pose.t[1] = pose.t[2] = 0f;
 		fk();
-		if (in.uprightTorso) {
-			upright();
-		} else if (!in.weaponCategory.isEmpty()) {
-			AgentAim.apply(data.skeleton(), model, aimPitch, aimYaw, punchReach(dt));
+		if (!in.weaponCategory.isEmpty()) {
+			AgentAim.apply(data.skeleton(), model, aimPitch, aimYaw, punchReach(dt), !"weapon_category_knife".equals(in.weaponCategory));
 		}
 	}
 
@@ -257,48 +338,6 @@ public final class AgentAnimator {
 		fk();
 		bodyYaw = 0f;
 		return true;
-	}
-
-	private static final String[] SPINE = {"spine_0", "spine_1", "spine_2", "spine_3"};
-	private float[] restModel;
-
-	/**
-	 * Turn each spine bone (and everything on it) back to its rest orientation in model space, about its animated
-	 * position: the torso stands straight up over wherever the pelvis is, whatever the clips do.
-	 */
-	private void upright() {
-		AgentSkeleton skel = data.skeleton();
-		int n = skel.bones();
-		if (restModel == null) {
-			restModel = new float[n * 12];
-			float[] local = new float[12];
-			for (int i = 0; i < n; i++) {
-				Mat.fromTrs(skel.refR, i * 4, skel.refT, i * 3, 1f, local, 0);
-				int par = skel.parents[i];
-				if (par < 0) {
-					System.arraycopy(local, 0, restModel, i * 12, 12);
-				} else {
-					Mat.mul(restModel, par * 12, local, 0, restModel, i * 12);
-				}
-			}
-		}
-		float[] inv = new float[12];
-		float[] d = new float[12];
-		float[] tmp = new float[12];
-		for (String name : SPINE) {
-			int b = skel.index(name);
-			if (b < 0) {
-				continue;
-			}
-			// d = rest rotation x current rotation^-1, about the bone's position
-			Mat.invertRigid(model, b * 12, inv, 0);
-			Mat.mul(restModel, b * 12, inv, 0, d, 0);
-			float px = model[b * 12 + 3], py = model[b * 12 + 7], pz = model[b * 12 + 11];
-			d[3] = px - (d[0] * px + d[1] * py + d[2] * pz);
-			d[7] = py - (d[4] * px + d[5] * py + d[6] * pz);
-			d[11] = pz - (d[8] * px + d[9] * py + d[10] * pz);
-			AgentAim.subtree(skel, model, b, d, tmp);
-		}
 	}
 
 	/** Feet yaw: follows the view while moving; when standing it lags until the view is far enough off, then turns. */

@@ -5,9 +5,11 @@
 	"mixins": ["AvatarMixin", "EntityStepMixin", "InventoryMixin",
 		"SensingMixin",
 		"CombatTrackerMixin",
-		"ServerPlayerDropMixin", "InventoryMenuMixin", "PlayerFallMixin", "HardcorePvpMixin",
-		"ConnectionAccessor", "BotKeepAliveMixin", "NoKnockbackMixin",
-		"BotJoinMessageMixin", "BotLeaveMessageMixin", "ChatNameMixin", "GenuineNameMixin", "SlotMixin", "ContainerMenuMixin", "PlayerAdvancementsMixin", "CreeperAccessor", "SpectateLockMixin", "DedicatedServerGuiMixin", "MobSpawnerMixin",
-		"FirePathMixin", "FireSpawnMixin", "SmokeyHiveMixin", "SlimeSplitMixin", "EndermanBlindMixin", "WitherBlindMixin", "BlindDamageMixin", "PetTeammateMixin"],
+		"ServerPlayerDropMixin", "InventoryMenuMixin", "PlayerFallMixin", "KevlarWearMixin", "HardcorePvpMixin",
+		"ConnectionAccessor", "BotKeepAliveMixin", "NoKnockbackMixin", "LivingEntityHurtMixin",
+		"BotJoinMessageMixin", "BotLeaveMessageMixin", "ChatNameMixin", "GenuineNameMixin", "SlotMixin", "ContainerMenuMixin", "PlayerAdvancementsMixin", "CreeperAccessor", "SpectateLockMixin",
+		"StandOnHeadsMixin", "DedicatedServerGuiMixin", "MobSpawnerMixin",
+		"FirePathMixin", "FireSpawnMixin", "SmokeyHiveMixin", "SlimeSplitMixin", "EndermanBlindMixin", "WitherBlindMixin", "BlindDamageMixin", "PetTeammateMixin", "HopperC4Mixin", "DragonFightMixin",
+		"TemplatePieceAccessor", "RetakesVillagerMixin", "RetakesGolemMixin", "CarryPointMixin", "RetakesEndermanMixin"],
 	"injectors": { "defaultRequire": 1 }
 }

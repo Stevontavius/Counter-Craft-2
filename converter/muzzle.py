@@ -95,10 +95,31 @@ def _children(d):
     return [c["m_ChildRef"] for c in d.get("m_Children", []) if c.get("m_ChildRef")]
 
 
+def _cp_config(d, name):
+    """{control point: [x, y, z]} of a system's named control point configuration (its m_vecOffset per point)."""
+    for c in d.get("m_controlPointConfigurations", []) if d else []:
+        if c.get("m_name") == name:
+            return {dr.get("m_iControlPoint"): dr.get("m_vecOffset", [0.0, 0.0, 0.0]) for dr in c.get("m_drivers", [])}
+    return {}
+
+
+def _scale(v, cps):
+    """A renderer's scale: its literal, or (PF_TYPE_CONTROL_POINT_COMPONENT: one component of a control point, which CS2's
+    game code sets) that point's value in the system's first-person preview, its 'fps_view' configuration."""
+    if isinstance(v, dict) and v.get("m_nType") == "PF_TYPE_CONTROL_POINT_COMPONENT":
+        cp = cps.get(v.get("m_nControlPoint"))
+        if cp is not None:
+            return float(cp[v.get("m_nVectorComponent", 0)])
+        return float(v.get("m_flLiteralValue", 1.0))
+    return (_val(v) or (1.0, 1.0))[0]
+
+
 def flash(vpcf):
     """{fire: [variants], sparks, smoke} for a muzzle flash system (walks its child systems)."""
     out = {"fire": [], "sparks": None, "smoke": None}
     seen = set()
+    # the first-person control points: the pistols' fire is scaled by one (CP 3: 0.25 there, a quarter of its literal)
+    cps = _cp_config(_load(vpcf), "fps_view")
 
     def walk(path):
         if path in seen:
@@ -115,7 +136,7 @@ def flash(vpcf):
                                 "alpha": [round(a, 3) for a in (_init(d, 7) or (1.0, 1.0))], "along": _along(d),
                                 "roll": list(_init(d, 4) or (0.0, 360.0)), "color": _color(d),
                                 "overbright": (_val(r.get("m_flOverbrightFactor")) or (1.0, 1.0))[0],
-                                "radiusScale": (_val(r.get("m_flRadiusScale")) or (1.0, 1.0))[0],
+                                "radiusScale": _scale(r.get("m_flRadiusScale"), cps),
                                 "texture": "steam" if "wispy_steam" in tex else "fire"})
         elif kind == "C_OP_RenderTrails" and "spark" in tex and out["sparks"] is None:
             out["sparks"] = {"count": _count(d), "life": round(life[1], 4), "speed": _speed(d), "color": _color(d),

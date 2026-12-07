@@ -123,8 +123,8 @@ public final class MuzzleLight {
 
 	private static void dirty(Light l, double radius) {
 		Minecraft mc = Minecraft.getInstance();
-		if (mc.levelExtractor == null) {
-			return;
+		if (mc.levelExtractor == null || mc.level == null) {
+			return; // (no world: nothing to rebuild; the renderer may be gone already, as when leaving a world)
 		}
 		int r = (int) Math.ceil(radius);
 		int x0 = SectionPos.blockToSectionCoord((int) Math.floor(l.x - r));

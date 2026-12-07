@@ -50,6 +50,8 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 
 	private static final EntityDataAccessor<Integer> STATE = SynchedEntityData.defineId(GrenadeEntity.class, EntityDataSerializers.INT);
 	private static final EntityDataAccessor<Integer> STATE_AGE = SynchedEntityData.defineId(GrenadeEntity.class, EntityDataSerializers.INT);
+	/** The creature a molotov / incendiary burst on and burns (its entity id; 0: none, it's on the ground). */
+	private static final EntityDataAccessor<Integer> ENGULF = SynchedEntityData.defineId(GrenadeEntity.class, EntityDataSerializers.INT);
 
 	/** Hammer units per block. */
 	public static final double UNITS = 39.37;
@@ -59,7 +61,21 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 	private static final int SMOKE_TICKS = 360;   // 18 s
 	private static final int FIRE_TICKS = 140;    // 7 s
 	private static final int DECOY_TICKS = 300;   // 15 s
-	private static final int MOLOTOV_AIR = 40;    // molotov_throw_detonate_time 2 s
+	/*
+	 * The Nether (Counter-Craft 2's rules, not CS2's): a smoke lasts half as long (smokeTicks), and one in lava never pops;
+	 * fire on netherrack, which burns for ever in Minecraft, burns this many times as long; fire on soul sand or soul soil
+	 * is soul fire, all blue and this much hotter (Minecraft's soul fire hurts twice as much as fire); a molotov that hits
+	 * a Ghast bursts on it and burns it (its fire immunity doesn't save it).
+	 */
+	private static final int NETHERRACK_BURN = 3;
+	private static final float SOUL_DAMAGE = 2f;
+	/** A molotov still in the air this long burns out: 3.5 s (Counter-Craft's; CS2's molotov_throw_detonate_time is 2 s). */
+	private static final int MOLOTOV_AIR = 70;
+	/**
+	 * Mercy ignite: a molotov whose time runs out this close (blocks) to where it would land (a floor it can burst on)
+	 * lights there anyway, instead of burning out an instant short of the ground.
+	 */
+	private static final double MERCY = 0.75;
 	/**
 	 * Smoke cloud and fire pool radii, blocks (CS2: ~144 u smoke, ~150 u fire). The smoke is 1.5x CS2's (216 u, ~5.5
 	 * blocks): Counter-Craft balance, not CS2 data, since mobs and open terrain made CS2's cloud too small to hide in.
@@ -68,9 +84,17 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 	/** Height of the smoke sphere's centre above the grenade, blocks. */
 	public static final double SMOKE_CENTER = 1.5;
 	public static final double FIRE_RADIUS = 150 / 39.37;
+	/** How far round it an HE grenade clears smoke for a moment (blocks; by eye, after CS2's: in the middle, all of it). */
+	private static final float SMOKE_BLAST_RADIUS = 7f;
 
 	private String kind = "hegrenade";
 	private int age;
+	/** A molotov / incendiary's fire: the ground it burns on (the server's, and each client's copy from FireAreaPayload). */
+	private FireArea fire;
+	/** Server: a smoke grenade's cloud (SmokeFill: what the clients draw), once it has popped. */
+	private SmokeFill.Cloud cloud;
+	/** Client: fires (FireAreaPayload) by grenade id, for a grenade the payload reached before it did. */
+	public static final java.util.Map<Integer, FireArea> CLIENT_FIRES = new java.util.concurrent.ConcurrentHashMap<>();
 	private int nextDecoyShot;
 	private int decoyShotsLeft;
 	private String decoyGun = "ak47";
@@ -103,6 +127,12 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 	private boolean throughWindow;
 	/** The creature the last hull trace stopped at (null for the world), and the last one this grenade hurt. */
 	private Entity lastHitEntity;
+	/** The Ghast this fire burns on (server), or null. */
+	private Entity engulfed;
+	/** Which of the fire's cells burn on netherrack / soul ground (worked out from the world, either side), and for which fire. */
+	private boolean[] netherrack;
+	private boolean[] soul;
+	private FireArea groundsOf;
 	private Entity lastDamaged;
 	/**
 	 * Client: the server's latest position and velocity for this grenade, kept aside. The client flies its own copy of
@@ -138,6 +168,7 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 		super.defineSynchedData(builder);
 		builder.define(STATE, FLYING);
 		builder.define(STATE_AGE, 0);
+		builder.define(ENGULF, 0);
 	}
 
 	/** The gun a decoy imitates (CS2: the thrower's primary, else their pistol). */
@@ -169,14 +200,46 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 		return entityData.get(STATE_AGE);
 	}
 
-	/** How long its effect lasts once it pops (seconds): smoke 18, fire 7, decoy 15; HE / flash go off at once. */
-	public static double effectSeconds(int state) {
-		return switch (state) {
-			case SMOKING -> SMOKE_TICKS / 20.0;
-			case BURNING -> FIRE_TICKS / 20.0;
+	/**
+	 * How long its effect lasts once it popped (seconds): smoke 18 (9 in the Nether), fire 7 (21 on netherrack), decoy 15;
+	 * HE / flash go off at once.
+	 */
+	public double effectSeconds() {
+		return switch (state()) {
+			case SMOKING -> smokeTicks(level()) / 20.0;
+			case BURNING -> fireTicks() / 20.0;
 			case DECOYING -> DECOY_TICKS / 20.0;
 			default -> 0;
 		};
+	}
+
+	/** How long a smoke lasts in this world (ticks): CS2's 18 s, half in the Nether. */
+	public static int smokeTicks(Level level) {
+		return level.dimension() == Level.NETHER ? SMOKE_TICKS / 2 : SMOKE_TICKS;
+	}
+
+	/** How long this fire burns (ticks): 7 s, three times as long where some of it burns on netherrack. */
+	private int fireTicks() {
+		grounds();
+		return netherrack != null && any(netherrack) ? FIRE_TICKS * NETHERRACK_BURN : FIRE_TICKS;
+	}
+
+	/** Which cells burn on netherrack and on soul ground, for the fire it has now. */
+	private void grounds() {
+		if (fire != null && groundsOf != fire) {
+			groundsOf = fire;
+			netherrack = fire.onGround(level(), s -> s.is(net.minecraft.world.level.block.Blocks.NETHERRACK));
+			soul = fire.onGround(level(), s -> s.is(net.minecraft.tags.BlockTags.SOUL_FIRE_BASE_BLOCKS));
+		}
+	}
+
+	private static boolean any(boolean[] a) {
+		for (boolean b : a) {
+			if (b) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** In-air fuse: HE / flash go off, a molotov bursts in the air (seconds); smoke / decoy wait to stop after it. */
@@ -327,13 +390,14 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 			target.hurtServer(sl, new DamageSource(CounterCraft.damageType(sl, CounterCraft.GRENADE), this, getOwner()),
 					target instanceof net.minecraft.world.entity.player.Player ? IMPACT_DAMAGE * Ballistics.CS_TO_MC : MOB_IMPACT_HP);
 		}
+		if (("molotov".equals(k) || "incgrenade".equals(k)) && state() == FLYING && hit.player()
+				&& lastHitEntity instanceof net.minecraft.world.entity.monster.Ghast ghast && ghast.isAlive()) {
+			engulf(ghast);
+			return true;
+		}
 		if (("molotov".equals(k) || "incgrenade".equals(k)) && state() == FLYING && !hit.player()
 				&& hit.normal().y >= Math.cos(Math.toRadians(30))) {
-			sim.pos = hit.pos();
-			sim.vel = Vec3.ZERO;
-			sim.stopped = true;
-			startEffect(BURNING);
-			sound(def().sounds().get("detonate"), 1.5f);
+			burst(hit.pos());
 			return true;
 		}
 		if (!hit.player() && Math.abs(hit.normal().y) < 0.7) {
@@ -343,6 +407,129 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 			sound(def().sounds().get("bounce"), (float) Math.min(1.0, 0.3 + sim.impactSpeed / 1000.0));
 		}
 		return false;
+	}
+
+	/**
+	 * A molotov / incendiary bursts at {@code at} (units, on a floor): its fire spreads over the ground there (FireArea),
+	 * not on water or in smoke; if none of it can burn, it goes out with a hiss.
+	 */
+	private void burst(Vec3 at) {
+		sim.pos = at;
+		sim.vel = Vec3.ZERO;
+		sim.stopped = true;
+		ServerLevel level = (ServerLevel) level();
+		fire = FireArea.spread(level, at.scale(1.0 / UNITS), FIRE_RADIUS, getUUID().getLeastSignificantBits(), p -> smokeAt(level, p));
+		if (fire.cells().isEmpty()) {
+			sound("molotov.extinguish", 1f);
+			discard();
+			return;
+		}
+		startEffect(BURNING);
+		sound(def().sounds().get("detonate"), 1.5f);
+		syncFire();
+	}
+
+	/** A molotov / incendiary hit a Ghast: it bursts on it, and its fire burns the Ghast itself (engulfBurn). */
+	private void engulf(Entity ghast) {
+		sim.vel = Vec3.ZERO;
+		sim.stopped = true;
+		engulfed = ghast;
+		entityData.set(ENGULF, ghast.getId());
+		startEffect(BURNING);
+		sound(def().sounds().get("detonate"), 1.5f);
+	}
+
+	/**
+	 * A Ghast on fire: the flames go with it, burning it as the fire on the ground burns what stands in it (40 CS HP/s,
+	 * sv_inferno_mob_damage), for the fire's 7 s or until it dies. Not fire damage: a Ghast is immune to that.
+	 */
+	private void engulfBurn(ServerLevel level, int stAge) {
+		if (!engulfed.isAlive() || engulfed.level() != level) {
+			sound(def().sounds().get("fadeout"), 1f);
+			discard();
+			return;
+		}
+		setPos(engulfed.getBoundingBox().getCenter().subtract(0, HALF, 0));
+		if (stAge % 40 == 1) {
+			sound(def().sounds().get("loop"), 1f);
+		}
+		if (stAge % 10 == 0 && engulfed instanceof LivingEntity e) {
+			Guns.GrenadeDef d = def();
+			dev.countercraft.Combat.markHit(getOwner(), e, "inferno", killFlags(), getId());
+			float burnt = dev.countercraft.Combat.afterArmor(e, d.damage() * 0.5f, "molotov".equals(d.id()) ? 1.8f : 1.475f);
+			e.hurtServer(level, new DamageSource(CounterCraft.damageType(level, CounterCraft.GRENADE), this, getOwner()),
+					burnt * Ballistics.CS_TO_MC * (float) dev.countercraft.ServerCvars.value("sv_inferno_mob_damage"));
+		}
+		if (stAge >= FIRE_TICKS) {
+			sound(def().sounds().get("fadeout"), 1f);
+			discard();
+		}
+	}
+
+	/**
+	 * Mercy ignite: the molotov's time ran out in the air. Its flight is followed on (the same physics, nothing broken on
+	 * the way); if it would burst on a floor within {@link #MERCY} blocks, it does so now, there.
+	 */
+	private boolean mercy(ServerLevel level) {
+		GrenadePhysics.State s = new GrenadePhysics.State(sim.pos, sim.vel);
+		GrenadePhysics.Trace look = (a, b) -> {
+			TraceHit h = hullTrace(level, this, a.scale(1.0 / UNITS), b.scale(1.0 / UNITS));
+			return h.normal() == null ? null : new GrenadePhysics.Hit(h.end().scale(UNITS), h.normal(), h.fraction(), h.entity() != null);
+		};
+		Vec3 from = sim.pos;
+		double limit = MERCY * UNITS;
+		for (int i = 0; i < 64; i++) {
+			GrenadePhysics.step(s, look);
+			if (s.hit != null && !s.hit.player() && s.hit.normal().y >= Math.cos(Math.toRadians(30))) {
+				if (s.hit.pos().distanceTo(from) > limit) {
+					return false;
+				}
+				setPos(s.hit.pos().scale(1.0 / UNITS).subtract(0, HALF, 0));
+				burst(s.hit.pos());
+				return true;
+			}
+			if (s.stopped || s.pos.distanceTo(from) > limit) {
+				return false;
+			}
+		}
+		return false;
+	}
+
+	/** The fire's cells to the clients tracking it (when it bursts, and when cells go out). */
+	private void syncFire() {
+		var payload = new dev.countercraft.net.FireAreaPayload(getId(), fire.cells(), fire.out().clone());
+		for (ServerPlayer p : net.fabricmc.fabric.api.networking.v1.PlayerLookup.tracking(this)) {
+			if (ServerPlayNetworking.canSend(p, dev.countercraft.net.FireAreaPayload.TYPE)) {
+				ServerPlayNetworking.send(p, payload);
+			}
+		}
+	}
+
+	/** Its fire (a burning molotov / incendiary's ground), or null. */
+	public FireArea fireArea() {
+		return fire;
+	}
+
+	/** A player came into range of this grenade: if it's a fire, its cells (so their flames burn where the server's do). */
+	public void sendFireTo(ServerPlayer p) {
+		if (fire != null && state() == BURNING && ServerPlayNetworking.canSend(p, dev.countercraft.net.FireAreaPayload.TYPE)) {
+			ServerPlayNetworking.send(p, new dev.countercraft.net.FireAreaPayload(getId(), fire.cells(), fire.out().clone()));
+		}
+	}
+
+	/** Client: this grenade's fire arrived (FireAreaPayload). */
+	public static void clientFire(net.minecraft.world.level.Level level, int id, FireArea area) {
+		if (level.getEntity(id) instanceof GrenadeEntity g) {
+			g.fire = area;
+		} else {
+			CLIENT_FIRES.put(id, area);
+		}
+	}
+
+	@Override
+	public void onClientRemoval() {
+		super.onClientRemoval();
+		CLIENT_FIRES.remove(getId());
 	}
 
 	private Vec3 centre() {
@@ -472,7 +659,12 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 						dev.countercraft.BossArmor.flashbang(level, position(), getOwner());
 					}
 					discard();
-				} else if ("smokegrenade".equals(k) && ((age >= FUSE && still) || inFire(level))) {
+				} else if ("smokegrenade".equals(k) && (isInLava() || level.getFluidState(BlockPos.containing(centre())).is(net.minecraft.tags.FluidTags.LAVA))) {
+				// into lava (Counter-Craft's rule): it never pops, the heat burns it up
+				sound("molotov.extinguish", 1f);
+				level.sendParticles(ParticleTypes.LARGE_SMOKE, getX(), getY() + 0.3, getZ(), 12, 0.25, 0.2, 0.25, 0.02);
+				discard();
+			} else if ("smokegrenade".equals(k) && ((age >= FUSE && still) || inFire(level))) {
 					// CS2: a smoke that touches a fire pops on the spot (and so puts the fire out)
 					startEffect(SMOKING);
 					sound(def().sounds().get("detonate"), 1.2f);
@@ -482,7 +674,7 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 				} else if (("molotov".equals(k) || "incgrenade".equals(k)) && isInWater()) {
 					sound("molotov.extinguish", 1f); // into water: it never lights
 					discard();
-				} else if (("molotov".equals(k) || "incgrenade".equals(k)) && age >= MOLOTOV_AIR) {
+				} else if (("molotov".equals(k) || "incgrenade".equals(k)) && age >= MOLOTOV_AIR && !mercy(level)) {
 					sound(def().sounds().get("fail"), 1f);
 					level.sendParticles(ParticleTypes.FLAME, getX(), getY(), getZ(), 20, 0.4, 0.4, 0.4, 0.02);
 					discard();
@@ -491,11 +683,14 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 				}
 			}
 			case SMOKING -> {
+				if (stAge % 5 == 0) {
+					putOutFire(level);
+				}
 				if (stAge % 20 == 0) {
 					dev.countercraft.BossArmor.smokeHiss(level, position(), SMOKE_RADIUS);
 					calmBees(level);
 				}
-				if (stAge >= SMOKE_TICKS) {
+				if (stAge >= smokeTicks(level)) {
 					sound(def().sounds().get("clear"), 0.8f);
 					discard();
 				}
@@ -510,6 +705,33 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 		entityData.set(STATE, st);
 		entityData.set(STATE_AGE, 0);
 		setDeltaMovement(Vec3.ZERO);
+		if (st == SMOKING && !level().isClientSide()) {
+			cloud = SmokeFill.fill(level(), position()); // the same cloud the clients fill and draw
+		}
+	}
+
+	/** Seconds a smoke takes to burst out to its full cloud (as the clients draw it: SmokeVolumes). */
+	private static final double SMOKE_BURST_SECONDS = 0.6;
+
+	/** The server's smoke clouds round a box (popped smoke grenades). */
+	public static List<SmokeFill.Cloud> clouds(Level level, AABB box) {
+		List<SmokeFill.Cloud> out = new ArrayList<>();
+		for (GrenadeEntity g : level.getEntitiesOfClass(GrenadeEntity.class, box.inflate(SmokeFill.GX * SmokeFill.CELL),
+				g -> g.state() == SMOKING && g.cloud != null)) {
+			out.add(g.cloud);
+		}
+		return out;
+	}
+
+	/** A smoke grenade's cloud covers this point (world), as far as it has burst out (the server's: SmokeFill). */
+	public static boolean smokeAt(Level level, Vec3 p) {
+		for (GrenadeEntity g : level.getEntitiesOfClass(GrenadeEntity.class, new AABB(p, p).inflate(SmokeFill.GX * SmokeFill.CELL),
+				g -> g.state() == SMOKING && g.cloud != null)) {
+			if (g.cloud.covers(p, Math.min(1.0, g.stateAge() / (SMOKE_BURST_SECONDS * 20)))) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Glass within this many blocks of an HE blast breaks. */
@@ -535,9 +757,22 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 		Vec3 c = position().add(0, 0.1, 0);
 		boolean wet = level.getFluidState(BlockPos.containing(c)).is(net.minecraft.tags.FluidTags.WATER);
 		double radius = d.radius() * (wet ? UNDERWATER : 1.0) / 39.37; // (the furthest anything can be hit)
-		level.sendParticles(ParticleTypes.EXPLOSION_EMITTER, c.x, c.y, c.z, 1, 0, 0, 0, 0);
-		level.sendParticles(wet ? ParticleTypes.BUBBLE : ParticleTypes.LARGE_SMOKE, c.x, c.y, c.z, wet ? 120 : 30, 1.2, 0.8, 1.2, 0.02);
+		// its look (HeBlastFx: CS2's blast in Minecraft's sprites) to everyone in a long range, past what particles carry
+		var fx = new dev.countercraft.net.HeBlastPayload(c, wet);
+		for (ServerPlayer p : level.players()) {
+			if (p.distanceToSqr(c) <= dev.countercraft.net.HeBlastPayload.RANGE * dev.countercraft.net.HeBlastPayload.RANGE
+					&& ServerPlayNetworking.canSend(p, dev.countercraft.net.HeBlastPayload.TYPE)) {
+				ServerPlayNetworking.send(p, fx);
+			}
+		}
 		sound(d.sounds().get("detonate"), 3f);
+		// it clears the smoke round it for a moment (the clients' smoke volumes), as CS2's HE grenades do
+		var blast = new dev.countercraft.net.SmokeBlastPayload(c, SMOKE_BLAST_RADIUS);
+		for (net.minecraft.server.level.ServerPlayer p : net.fabricmc.fabric.api.networking.v1.PlayerLookup.tracking(this)) {
+			if (net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.canSend(p, dev.countercraft.net.SmokeBlastPayload.TYPE)) {
+				net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.send(p, blast);
+			}
+		}
 		// the blast smashes the glass right around it, and sets off TNT
 		if (getOwner() instanceof LivingEntity thrower) {
 			int r = (int) Math.ceil(Math.max(HE_GLASS_RADIUS, HE_TNT_RADIUS));
@@ -631,9 +866,7 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 
 	/** A smoke cloud covers this block (bees calm down, as over a campfire: SmokeyHiveMixin). */
 	public static boolean inSmoke(Level level, BlockPos pos) {
-		Vec3 at = Vec3.atCenterOf(pos);
-		return !level.getEntitiesOfClass(GrenadeEntity.class, new AABB(pos).inflate(SMOKE_RADIUS + 2),
-				g -> g.state() == SMOKING && g.position().add(0, SMOKE_CENTER, 0).distanceTo(at) <= SMOKE_RADIUS + 1).isEmpty();
+		return smokeAt(level, Vec3.atCenterOf(pos));
 	}
 
 	/** Flashbang: every player who can see it goes white, longer when facing it and close (up to ~4.9 s). */
@@ -687,24 +920,46 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 		}
 	}
 
-	/** Current radius of a fire pool (it grows over its first second), blocks. */
-	private double fireRadius(int stAge) {
-		return FIRE_RADIUS * Math.min(1.0, 0.35 + stAge / 20.0);
-	}
-
-	/** This (flying) grenade is inside a burning fire pool. */
+	/** This (flying) grenade is in a burning fire. */
 	private boolean inFire(ServerLevel level) {
-		for (GrenadeEntity fire : level.getEntitiesOfClass(GrenadeEntity.class, getBoundingBox().inflate(FIRE_RADIUS, 2, FIRE_RADIUS))) {
-			if (fire != this && fire.state() == BURNING) {
-				double dx = getX() - fire.getX();
-				double dz = getZ() - fire.getZ();
-				double r = fire.fireRadius(fire.entityData.get(STATE_AGE));
-				if (dx * dx + dz * dz <= r * r && getY() - fire.getY() < 1.5 && getY() - fire.getY() > -0.5) {
-					return true;
-				}
+		// Minecraft's fire too (fire, soul fire): the smoke pops on it and puts it out (putOutFire)
+		AABB box = getBoundingBox().inflate(0.1);
+		for (BlockPos p : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ), BlockPos.containing(box.maxX, box.maxY, box.maxZ))) {
+			if (level.getBlockState(p).is(net.minecraft.tags.BlockTags.FIRE)) {
+				return true;
+			}
+		}
+		for (GrenadeEntity f : level.getEntitiesOfClass(GrenadeEntity.class, getBoundingBox().inflate(FIRE_RADIUS * 1.3 + 1, 4, FIRE_RADIUS * 1.3 + 1))) {
+			if (f != this && f.state() == BURNING && f.fire != null && f.fire.touches(getBoundingBox(), f.stateAge(), 0.1)) {
+				return true;
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * A popped smoke puts out Minecraft's fire (fire, soul fire) wherever its cloud has reached, as it does a molotov's
+	 * (Counter-Craft's rule, the user's: CS2's smoke-on-fire applied to Minecraft's fire).
+	 */
+	private void putOutFire(ServerLevel level) {
+		if (cloud == null) {
+			return;
+		}
+		double grown = Math.min(1.0, stateAge() / (SMOKE_BURST_SECONDS * 20));
+		int[] b = cloud.bounds();
+		Vec3 o = cloud.origin();
+		BlockPos lo = BlockPos.containing(o.x + b[0] * SmokeFill.CELL, o.y + b[1] * SmokeFill.CELL, o.z + b[2] * SmokeFill.CELL);
+		BlockPos hi = BlockPos.containing(o.x + b[3] * SmokeFill.CELL, o.y + b[4] * SmokeFill.CELL, o.z + b[5] * SmokeFill.CELL);
+		boolean any = false;
+		for (BlockPos p : BlockPos.betweenClosed(lo, hi)) {
+			if (level.getBlockState(p).is(net.minecraft.tags.BlockTags.FIRE) && cloud.covers(Vec3.atCenterOf(p), grown)) {
+				level.removeBlock(p, false);
+				any = true;
+			}
+		}
+		if (any) {
+			sound("molotov.extinguish", 0.8f);
+		}
 	}
 
 	/** A burning molotov / incendiary goes out at once (CS2's bomb shockwave puts them out completely). */
@@ -716,29 +971,35 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 	}
 
 	/**
-	 * Molotov / incendiary: a fire pool that grows over 1 s, hurts 40 CS HP/s, and dies in smoke, in water and in rain
-	 * (Minecraft's rain: none in deserts, badlands or savannas, and snow doesn't put it out).
+	 * Molotov / incendiary: a fire on the ground round where it burst (FireArea: spread with the terrain, lighting
+	 * from the middle out over 1 s), hurting 40 CS HP/s to whatever stands in it. A smoke's cloud over part of it puts
+	 * that part out (all of it: the fire's gone); water over it, or rain (Minecraft's: none in deserts, badlands or
+	 * savannas, and snow doesn't put it out), puts it all out.
 	 */
 	private void burn(ServerLevel level, int stAge) {
+		if (engulfed != null) {
+			engulfBurn(level, stAge);
+			return;
+		}
 		BlockPos at = blockPosition();
-		if (level.getFluidState(at).is(net.minecraft.tags.FluidTags.WATER) || level.isRainingAt(at) || level.isRainingAt(at.above())) {
+		if (fire == null || level.getFluidState(at).is(net.minecraft.tags.FluidTags.WATER) || level.isRainingAt(at) || level.isRainingAt(at.above())) {
 			sound("molotov.extinguish", 1f);
 			discard();
 			return;
 		}
-		double r = fireRadius(stAge);
-		for (GrenadeEntity smoke : level.getEntitiesOfClass(GrenadeEntity.class, getBoundingBox().inflate(SMOKE_RADIUS + FIRE_RADIUS))) {
-			if (smoke.state() == SMOKING && smoke.position().distanceTo(position()) < SMOKE_RADIUS + r * 0.5) {
-				sound("molotov.extinguish", 1f);
+		if (stAge % 5 == 0 && fire.douse(p -> smokeAt(level, p))) {
+			sound("molotov.extinguish", 1f);
+			if (!fire.anyLeft()) {
 				discard();
 				return;
 			}
+			syncFire();
 		}
 		if (stAge % 40 == 1) {
 			sound(def().sounds().get("loop"), 1f);
 		}
 		FIRES.add(this);
-		if (stAge == 1 || stAge == 20) {
+		if (stAge == 1 || stAge == FireArea.GROW_TICKS) {
 			// mobs on their way re-plan around it (FirePathMixin), as it lights and once it has spread
 			for (net.minecraft.world.entity.Mob m : level.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, getBoundingBox().inflate(24),
 					m -> !m.getNavigation().isDone())) {
@@ -746,27 +1007,42 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 			}
 		}
 		if (stAge % 10 == 0) {
-			cook(level, r);
+			AABB reach = getBoundingBox().inflate(FIRE_RADIUS * 1.3 + 1, 4, FIRE_RADIUS * 1.3 + 1);
+			cook(level, reach, stAge);
 			Guns.GrenadeDef d = def();
 			float mobScale = (float) dev.countercraft.ServerCvars.value("sv_inferno_mob_damage");
 			int flags = killFlags();
-			for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(r, 1.5, r))) {
-				double dx = e.getX() - getX();
-				double dz = e.getZ() - getZ();
+			for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, reach)) {
 				// fire-immune mobs (and Fire Resistance) ignore the flames entirely: no damage, hit marker or burning
 				boolean immune = e.fireImmune() || e.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE);
-				if (!immune && dx * dx + dz * dz <= r * r && Math.abs(e.getY() - getY()) < 1.5) {
+				int cell = immune ? -1 : fire.touching(e.getBoundingBox(), stAge, 0);
+				if (cell >= 0) {
+					grounds();
+					float hot = soul[cell] ? SOUL_DAMAGE : 1f; // soul fire
 					dev.countercraft.Combat.markHit(getOwner(), e, "inferno", flags, getId());
-					float fire = dev.countercraft.Combat.afterArmor(e, d.damage() * 0.5f, "molotov".equals(d.id()) ? 1.8f : 1.475f);
+					float burnt = dev.countercraft.Combat.afterArmor(e, d.damage() * 0.5f, "molotov".equals(d.id()) ? 1.8f : 1.475f);
 					// mobs (Counter-Craft's rule): sv_inferno_mob_damage times as hot, and still burning a while after they leave
 					boolean mob = !(e instanceof net.minecraft.world.entity.player.Player) && dev.countercraft.BossFights.bounty(e) <= 0;
 					e.hurtServer(level, new DamageSource(CounterCraft.damageType(level, CounterCraft.FIRE), this, getOwner()),
-							fire * Ballistics.CS_TO_MC * (mob ? mobScale : 1f));
+							burnt * hot * Ballistics.CS_TO_MC * (mob ? mobScale : 1f));
 					e.igniteForSeconds(mob ? LINGER_SECONDS : 1f);
 				}
 			}
 		}
-		if (stAge >= FIRE_TICKS) {
+		if (stAge == FIRE_TICKS && fireTicks() > FIRE_TICKS) {
+			// its time is up but where it burns on netherrack, which burns on (as long again, twice)
+			boolean[] out = fire.out();
+			for (int i = 0; i < out.length; i++) {
+				out[i] |= !netherrack[i];
+			}
+			if (!fire.anyLeft()) {
+				sound(def().sounds().get("fadeout"), 1f);
+				discard();
+				return;
+			}
+			syncFire();
+		}
+		if (stAge >= fireTicks()) {
 			sound(def().sounds().get("fadeout"), 1f);
 			discard();
 		}
@@ -783,13 +1059,10 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 	/** Item entity id -> ticks it has lain in this pool. */
 	private final java.util.Map<Integer, Integer> cooking = new java.util.HashMap<>();
 
-	/** Smelts the item drops that have lain in the pool for {@link #COOK_TICKS} (raw iron to ingots, sand to glass). */
-	private void cook(ServerLevel level, double r) {
-		for (net.minecraft.world.entity.item.ItemEntity it : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
-				getBoundingBox().inflate(r, 1.5, r))) {
-			double dx = it.getX() - getX();
-			double dz = it.getZ() - getZ();
-			if (dx * dx + dz * dz > r * r || Math.abs(it.getY() - getY()) >= 1.5 || cooking.merge(it.getId(), 10, Integer::sum) < COOK_TICKS) {
+	/** Smelts the item drops that have lain in the flames for {@link #COOK_TICKS} (raw iron to ingots, sand to glass). */
+	private void cook(ServerLevel level, AABB reach, int stAge) {
+		for (net.minecraft.world.entity.item.ItemEntity it : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, reach)) {
+			if (!fire.touches(it.getBoundingBox(), stAge, 0) || cooking.merge(it.getId(), 10, Integer::sum) < COOK_TICKS) {
 				continue;
 			}
 			cooking.remove(it.getId());
@@ -806,18 +1079,14 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 		}
 	}
 
-	/** A burning fire pool covers this spot (mobs path around it: FirePathMixin). */
+	/** A burning fire covers this spot, or its edge is half a block off (mobs path around it: FirePathMixin). */
 	public static boolean inFirePool(Level level, double x, double y, double z) {
+		AABB spot = new AABB(x - 0.3, y, z - 0.3, x + 0.3, y + 1, z + 0.3);
 		for (GrenadeEntity f : FIRES) {
 			if (f.isRemoved() || f.state() != BURNING) {
 				FIRES.remove(f);
-			} else if (f.level() == level && Math.abs(y - f.getY()) < 1.5) {
-				double dx = x - f.getX();
-				double dz = z - f.getZ();
-				double r = f.fireRadius(f.entityData.get(STATE_AGE)) + 0.5;
-				if (dx * dx + dz * dz <= r * r) {
-					return true;
-				}
+			} else if (f.level() == level && f.fire != null && f.fire.touches(spot, f.stateAge(), 0.5)) {
+				return true;
 			}
 		}
 		return false;
@@ -892,29 +1161,105 @@ public class GrenadeEntity extends ThrowableItemProjectile {
 				level().addParticle(ParticleTypes.SMOKE, getX(), getY() + 0.2, getZ(), 0, 0.02, 0);
 			}
 		}
-		if (st == SMOKING) {
-			double grow = Math.min(1.0, 0.3 + stAge / 30.0);
-			int n = stAge < 30 ? 40 : 18;
-			for (int i = 0; i < n; i++) {
-				// a dense dome: points in the sphere around the centre, kept above the ground
-				double rr = SMOKE_RADIUS * grow * Math.cbrt(random.nextDouble());
-				double a = random.nextDouble() * Math.PI * 2;
-				double up = random.nextDouble() * 2 - 1;
-				double flat = Math.sqrt(1 - up * up);
-				double y = Math.max(0.1, SMOKE_CENTER + up * rr * 0.75);
-				level().addAlwaysVisibleParticle(ParticleTypes.CAMPFIRE_COSY_SMOKE, true,
-						getX() + Math.cos(a) * rr * flat, getY() + y, getZ() + Math.sin(a) * rr * flat, 0, 0.002, 0);
+		// (a smoke grenade's cloud: the client draws it, SmokeClouds)
+		if (st == BURNING) {
+			flames(stAge);
+		}
+	}
+
+	/** Flames a tick, over the whole fire (more cells: the same total, spread thinner). */
+	private static final int FLAMES_A_TICK = 100;
+
+	/**
+	 * Client: the fire's flames on its burning cells (Always Visible particles, so a fire shows from as far as the
+	 * grenade is tracked, not just Minecraft's 32 blocks), smoke rising off it. The CT incendiary burns blue at the
+	 * base, orange and red above (CS2's incendiary flames); the molotov orange, with more smoke.
+	 */
+	private void flames(int stAge) {
+		int engulf = entityData.get(ENGULF);
+		if (engulf != 0) {
+			engulfFlames(engulf);
+			return;
+		}
+		if (fire == null) {
+			fire = CLIENT_FIRES.remove(getId());
+			if (fire == null) {
+				return;
 			}
-		} else if (st == BURNING) {
-			double r = FIRE_RADIUS * Math.min(1.0, 0.35 + stAge / 20.0);
-			for (int i = 0; i < 8; i++) {
-				double rr = r * Math.sqrt(random.nextDouble());
-				double a = random.nextDouble() * Math.PI * 2;
-				level().addParticle(ParticleTypes.FLAME, getX() + Math.cos(a) * rr, getY() + 0.1, getZ() + Math.sin(a) * rr, 0, 0.03, 0);
+		}
+		boolean inc = "incgrenade".equals(kind());
+		grounds();
+		List<FireArea.Cell> cells = fire.cells();
+		int burning = 0;
+		for (int i = 0; i < cells.size(); i++) {
+			burning += fire.burning(i, stAge) ? 1 : 0;
+		}
+		if (burning == 0) {
+			return;
+		}
+		double each = Math.min(1.0, FLAMES_A_TICK / (double) burning);
+		for (int i = 0; i < cells.size(); i++) {
+			if (!fire.burning(i, stAge) || random.nextDouble() > each) {
+				continue;
 			}
-			if (random.nextInt(3) == 0) {
-				level().addParticle(ParticleTypes.LARGE_SMOKE, getX(), getY() + 0.5, getZ(), 0, 0.05, 0);
+			FireArea.Cell c = cells.get(i);
+			double x = c.cx() + (random.nextDouble() - 0.5) * FireArea.CELL;
+			double z = c.cz() + (random.nextDouble() - 0.5) * FireArea.CELL;
+			double y = c.y();
+			double r = random.nextDouble();
+			if (soul[i]) {
+				// soul fire: all blue, whichever grenade lit it
+				level().addAlwaysVisibleParticle(ParticleTypes.SOUL_FIRE_FLAME, true, x, y + 0.05 + random.nextDouble() * 0.3, z, 0, 0.02 + random.nextDouble() * 0.04, 0);
+				if (random.nextInt(60) == 0) {
+					level().addAlwaysVisibleParticle(ParticleTypes.SOUL, true, x, y + 0.2, z, 0, 0.03, 0);
+				}
+				continue;
 			}
+			if (inc) {
+				if (r < 0.45) {
+					level().addAlwaysVisibleParticle(ParticleTypes.SOUL_FIRE_FLAME, true, x, y + 0.05 + random.nextDouble() * 0.1, z, 0, 0.012, 0);
+				} else if (r < 0.85) {
+					level().addAlwaysVisibleParticle(ParticleTypes.FLAME, true, x, y + 0.15 + random.nextDouble() * 0.25, z, 0, 0.03 + random.nextDouble() * 0.03, 0);
+				} else {
+					level().addAlwaysVisibleParticle(ParticleTypes.SMALL_FLAME, true, x, y + 0.3 + random.nextDouble() * 0.3, z, 0, 0.04, 0);
+				}
+			} else {
+				level().addAlwaysVisibleParticle(r < 0.7 ? ParticleTypes.FLAME : ParticleTypes.SMALL_FLAME, true, x, y + 0.05 + random.nextDouble() * 0.3, z,
+						0, 0.02 + random.nextDouble() * 0.05, 0);
+			}
+			if (random.nextInt(inc ? 90 : 45) == 0) {
+				level().addAlwaysVisibleParticle(ParticleTypes.LAVA, true, x, y + 0.1, z, 0, 0, 0); // an ember pops
+			}
+			if (random.nextInt(inc ? 260 : 130) == 0) {
+				level().addAlwaysVisibleParticle(ParticleTypes.LARGE_SMOKE, true, x, y + 0.6, z, 0, 0.05, 0);
+			}
+		}
+		if (random.nextInt(inc ? 6 : 3) == 0) {
+			// a column of smoke over it, seen from a long way off
+			FireArea.Cell c = cells.get(random.nextInt(cells.size()));
+			level().addAlwaysVisibleParticle(ParticleTypes.CAMPFIRE_COSY_SMOKE, true, c.cx(), c.y() + 0.5, c.cz(), 0, 0.03, 0);
+		}
+	}
+
+	/** Client: a Ghast on fire (a molotov burst on it): flames over its whole body, and smoke. */
+	private void engulfFlames(int id) {
+		Entity t = level().getEntity(id);
+		if (t == null) {
+			return;
+		}
+		AABB b = t.getBoundingBox();
+		boolean inc = "incgrenade".equals(kind());
+		for (int i = 0; i < 28; i++) {
+			// a point on its skin: anywhere in the box, then out to one of its faces
+			double[] p = {b.minX + random.nextDouble() * b.getXsize(), b.minY + random.nextDouble() * b.getYsize(), b.minZ + random.nextDouble() * b.getZsize()};
+			int axis = random.nextInt(3);
+			boolean hi = random.nextBoolean();
+			p[axis] = axis == 0 ? (hi ? b.maxX : b.minX) : axis == 1 ? (hi ? b.maxY : b.minY) : (hi ? b.maxZ : b.minZ);
+			var type = inc && random.nextInt(3) == 0 ? ParticleTypes.SOUL_FIRE_FLAME : random.nextInt(4) == 0 ? ParticleTypes.SMALL_FLAME : ParticleTypes.FLAME;
+			level().addAlwaysVisibleParticle(type, true, p[0], p[1], p[2], 0, 0.03 + random.nextDouble() * 0.04, 0);
+		}
+		if (random.nextInt(3) == 0) {
+			level().addAlwaysVisibleParticle(ParticleTypes.LARGE_SMOKE, true, b.getCenter().x, b.maxY, b.getCenter().z, 0, 0.06, 0);
 		}
 	}
 

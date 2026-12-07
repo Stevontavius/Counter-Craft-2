@@ -88,9 +88,12 @@
   "key.countercraft.radio": "Chat wheel (radio)",
   "key.countercraft.radio2": "Chat wheel 2 (radio)",
   "key.countercraft.ping": "Ping",
+  "key.countercraft.waypoints": "Waypoints",
   "key.countercraft.crosshair": "Crosshair settings",
   "key.countercraft.debug_hitboxes": "Debug hitboxes",
   "key.countercraft.grenade_tracer": "Grenade debug",
+  "key.countercraft.blast_debug": "C4 debug",
+  "key.countercraft.movement_debug": "Movement debug",
   "key.countercraft.switch_hands": "Switch hands (cl_righthand)",
   "key.countercraft.buy": "Buy menu",
   "key.countercraft.team": "Select team",
@@ -208,5 +211,6 @@
   "item.countercraft.c4": "C4 Explosive",
   "entity.countercraft.planted_c4": "Planted C4",
   "death.attack.countercraft.c4": "%1$s was blown up by the bomb",
-  "death.attack.countercraft.c4.player": "%1$s was blown up by %2$s's bomb"
+  "death.attack.countercraft.c4.player": "%1$s was blown up by %2$s's bomb",
+  "gamerule.countercraft.bomb_griefing": "Bomb griefing"
 }

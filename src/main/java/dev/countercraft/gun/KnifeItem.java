@@ -125,7 +125,7 @@ public class KnifeItem extends Item implements CsWeapon {
 		BlockHitResult block = level.clip(new ClipContext(eye, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
 		Vec3 reach = block.getType() == HitResult.Type.MISS ? end : block.getLocation();
 		AABB sweep = player.getBoundingBox().expandTowards(reach.subtract(eye)).inflate(1.0);
-		EntityHitResult hit = ProjectileUtil.getEntityHitResult(player, eye, reach, sweep, e -> Ballistics.hittable(e, player),
+		EntityHitResult hit = ProjectileUtil.getEntityHitResult(player, eye, reach, sweep, e -> Ballistics.hittable(e, player) || Ballistics.pellet(e),
 				eye.distanceToSqr(reach));
 
 		if (hit != null && Ballistics.owner(hit.getEntity()) instanceof Player && hit.getLocation().distanceTo(eye) > csRange) {
@@ -139,7 +139,11 @@ public class KnifeItem extends Item implements CsWeapon {
 		}
 		boolean landed = hit != null;
 		boolean backHit = false;
-		if (landed) {
+		if (landed && Ballistics.pellet(hit.getEntity())) {
+			// a shulker's bullet: knocked out of the air
+			hit.getEntity().hurtServer(level, new DamageSource(CounterCraft.damageType(level, CounterCraft.KNIFE), player, player), 1f);
+			sound(level, player, stab ? "weapon.knife.stab" : "weapon.knife.hit");
+		} else if (landed) {
 			Entity target = hit.getEntity();
 			// what the client animated counts when you're behind the target, players included: it saw the target a moment
 			// earlier than this, and a turn in between mustn't undo a backstab it already showed
@@ -163,12 +167,28 @@ public class KnifeItem extends Item implements CsWeapon {
 			cs = dev.countercraft.Combat.afterArmor(victim, cs, dev.countercraft.Combat.KNIFE_ARMOR_RATIO);
 			dev.countercraft.Combat.markHit(player, victim, dev.countercraft.Combat.knifeIcon(id), dev.countercraft.Combat.attackerFlags(player));
 			boolean wasAlive = victim.isAlive();
-			target.hurtServer(level, new DamageSource(CounterCraft.damageType(level, CounterCraft.KNIFE), player, player), mcDamage(victim, cs, back));
+			boolean hurt = target.hurtServer(level, new DamageSource(CounterCraft.damageType(level, CounterCraft.KNIFE), player, player), mcDamage(victim, cs, back));
+			if (hurt && victim instanceof net.minecraft.server.level.ServerPlayer vp) {
+				dev.countercraft.HitReact.send(vp, dev.countercraft.gun.Hitboxes.CHEST, hit.getLocation(), player.getLookAngle(), cs, true);
+			}
 			boolean lethal = wasAlive && (!victim.isAlive() || victim instanceof LivingEntity le && le.isDeadOrDying());
 			dev.countercraft.Combat.hitSound(level, player, victim, false, lethal, armored, true, hit.getLocation());
 			sound(level, player, stab ? "weapon.knife.stab" : "weapon.knife.hit");
 		} else if (block.getType() != HitResult.Type.MISS) {
 			sound(level, player, "weapon.knife.hitwall");
+			// the scuff it leaves (each client draws it if its Bullet Holes are on): a slash sweeps across, right to left
+			Vec3 view = player.getViewVector(1f);
+			Vec3 side = view.cross(new Vec3(0, 1, 0));
+			var mark = new dev.countercraft.net.KnifeMarkPayload(block.getBlockPos(), block.getDirection().get3DDataValue(), block.getLocation(),
+					side.lengthSqr() < 1e-6 ? new Vec3(1, 0, 0) : side.normalize(), stab);
+			for (ServerPlayer p : net.fabricmc.fabric.api.networking.v1.PlayerLookup.tracking(player)) {
+				if (p != player && net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.canSend(p, dev.countercraft.net.KnifeMarkPayload.TYPE)) {
+					net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.send(p, mark);
+				}
+			}
+			if (net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.canSend(player, dev.countercraft.net.KnifeMarkPayload.TYPE)) {
+				net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.send(player, mark);
+			}
 		} else {
 			sound(level, player, "weapon.knife.slash");
 		}
@@ -187,7 +207,7 @@ public class KnifeItem extends Item implements CsWeapon {
 	 */
 	private static EntityHitResult claim(ServerLevel level, ServerPlayer player, int id, Vec3 eye, boolean stab) {
 		Entity e = level.getEntity(id);
-		if (e == null || !Ballistics.hittable(e, player)) {
+		if (e == null || !Ballistics.hittable(e, player) && !Ballistics.pellet(e)) {
 			return null;
 		}
 		boolean isPlayer = Ballistics.owner(e) instanceof Player;

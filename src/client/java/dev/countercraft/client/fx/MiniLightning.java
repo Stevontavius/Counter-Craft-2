@@ -121,7 +121,7 @@ public final class MiniLightning {
 	}
 
 	public static void submit(LevelRenderContext ctx) {
-		if (ARCS.isEmpty() && WRAPS.isEmpty()) {
+		if (ARCS.isEmpty() && WRAPS.isEmpty() || dev.countercraft.client.shaders.CcShaders.shadowPass()) {
 			return;
 		}
 		Minecraft mc = Minecraft.getInstance();

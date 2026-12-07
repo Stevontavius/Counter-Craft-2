@@ -157,6 +157,14 @@ public final class Ballistics {
 			BlockHitResult block = level.clip(new ClipContext(cur, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, shooter));
 			Vec3 end = block.getType() == HitResult.Type.MISS ? to : block.getLocation();
 			EntityHit e = traceEntity(level, shooter, cur, dir, cur.distanceTo(end), hitAlready);
+			// a shulker's bullet on the way is shot down (as a hit knocks one out in Minecraft); the bullet flies on
+			EntityHit shot = pellet(level, cur, e != null ? e.point() : end, hitAlready);
+			if (shot != null) {
+				shot.entity().hurtServer(level, new DamageSource(CounterCraft.bulletDamage(level), shooter, shooter), 1f);
+				hitAlready.add(shot.entity());
+				cur = shot.point();
+				continue;
+			}
 			if (e != null) {
 				// distances count from the muzzle (CS2's falloff)
 				ShotResult r = hit(level, shooter, spec, from, new EntityHit(e.entity(), e.point(), from.distanceTo(e.point()), e.group()), through,
@@ -230,6 +238,13 @@ public final class Ballistics {
 					net.minecraft.sounds.SoundSource.HOSTILE, 0.6f, 1.6f);
 			return new ShotResult(target, dist, false, 0f, hit);
 		}
+		// a player zeused: anti-grief (zeusing a player in the water kicks the attacker, and they take nothing), and the yelp
+		if (spec.taser() && owner instanceof net.minecraft.server.level.ServerPlayer victim && zeusKills(victim)) {
+			if (dev.countercraft.team.FriendlyFire.zeusedInWater(shooter, victim)) {
+				return new ShotResult(target, dist, false, 0f, hit);
+			}
+			zeusYelp(level, victim);
+		}
 		// the Zeus has no hit groups (never a headshot); the Wither takes no headshots
 		int group = spec.taser() ? Hitboxes.GENERIC
 				: dev.countercraft.BossArmor.noHeadshots(owner) && entity.group() == Hitboxes.HEAD ? Hitboxes.GENERIC : entity.group();
@@ -249,7 +264,14 @@ public final class Ballistics {
 		DamageSource source = new DamageSource(kills ? CounterCraft.damageType(level, CounterCraft.ZEUS_KILL)
 				: spec.taser() ? CounterCraft.damageType(level, CounterCraft.TASER) : CounterCraft.bulletDamage(level), shooter, shooter);
 		// a dragon part passes the hit on to the dragon (vanilla: x 1/4 off the head); an end crystal explodes
-		target.hurtServer(level, source, kills ? Math.max(mc, lethal((LivingEntity) owner)) : mc);
+		boolean hurt = target.hurtServer(level, source, kills ? Math.max(mc, lethal((LivingEntity) owner)) : mc);
+		// a player's shot draws blood from a player (the Zeus doesn't)
+		boolean bleeds = owner instanceof net.minecraft.server.level.ServerPlayer && shooter instanceof net.minecraft.world.entity.player.Player
+				&& !spec.taser();
+		if (hurt && owner instanceof net.minecraft.server.level.ServerPlayer victim) {
+			// they flinch the way the bullet went
+			dev.countercraft.HitReact.send(victim, group, hit, hit.subtract(from), csDamage * through, bleeds);
+		}
 		if (owner instanceof LivingEntity) {
 			boolean lethal = wasAlive && (!owner.isAlive() || owner instanceof LivingEntity le && le.isDeadOrDying());
 			if (lethal && owner instanceof net.minecraft.world.entity.Mob) {
@@ -257,7 +279,10 @@ public final class Ballistics {
 			}
 			dev.countercraft.Combat.hitSound(level, shooter, owner, head, lethal, armored, false, hit);
 		}
-		level.sendParticles(ParticleTypes.DAMAGE_INDICATOR, hit.x, hit.y, hit.z, head ? 4 : 1, 0.05, 0.05, 0.05, 0.1);
+		if (!bleeds) {
+			// (no hearts over CS2's blood: CS2 has none, and a shotgun's pellets heaped them into a dark blob)
+			level.sendParticles(ParticleTypes.DAMAGE_INDICATOR, hit.x, hit.y, hit.z, head ? 4 : 1, 0.05, 0.05, 0.05, 0.1);
+		}
 		return new ShotResult(target, dist, head, mc, hit);
 	}
 
@@ -270,6 +295,14 @@ public final class Ballistics {
 	 */
 	public static boolean zeusKills(Entity e) {
 		return e instanceof net.minecraft.server.level.ServerPlayer p && !p.getAbilities().invulnerable && !dev.countercraft.team.TeamLock.pending(p);
+	}
+
+	/** CS2's yelp for a player the Zeus shocks (Player.DeathTaser; _F for an agent with a female voice). */
+	static void zeusYelp(ServerLevel level, net.minecraft.server.level.ServerPlayer p) {
+		String voice = dev.countercraft.team.Cosmetics.of(p).voice();
+		String id = voice != null && voice.contains("_fem") ? "player.deathtaser_f" : "player.deathtaser";
+		level.playSound(null, p.getX(), p.getEyeY(), p.getZ(), net.minecraft.sounds.SoundEvent.createVariableRangeEvent(CounterCraft.id(id)),
+				net.minecraft.sounds.SoundSource.PLAYERS, 1f, 1f);
 	}
 
 	/** More damage than {@code e} can take. */
@@ -344,6 +377,29 @@ public final class Ballistics {
 			return true;
 		}
 		return e instanceof LivingEntity && e.isPickable();
+	}
+
+	/** A shulker's bullet: bullets and knives knock it out of the air (it's no creature: nothing else hits it). */
+	public static boolean pellet(Entity e) {
+		return e instanceof net.minecraft.world.entity.projectile.ShulkerBullet && e.isAlive();
+	}
+
+	/** A shulker bullet is hit this far back along its flight (ticks) and this much round its box (blocks): our choice. */
+	private static final double PELLET_LAG_TICKS = 4;
+	private static final double PELLET_MARGIN = 0.25;
+
+	/** The nearest shulker bullet on the segment {@code from} - {@code to} (not those in {@code skip}), or null. */
+	private static EntityHit pellet(ServerLevel level, Vec3 from, Vec3 to, java.util.Set<Entity> skip) {
+		EntityHit best = null;
+		for (Entity b : level.getEntities((Entity) null, new AABB(from, to).inflate(1), x -> pellet(x) && !skip.contains(x))) {
+			// where the shooter saw it too: back along its flight a few ticks (it's small and quick; the client sees it late)
+			AABB box = b.getBoundingBox().expandTowards(b.getDeltaMovement().scale(-PELLET_LAG_TICKS)).inflate(PELLET_MARGIN);
+			Vec3 p = box.contains(from) ? from : box.clip(from, to).orElse(null);
+			if (p != null && (best == null || from.distanceTo(p) < best.distance())) {
+				best = new EntityHit(b, p, from.distanceTo(p), Hitboxes.GENERIC);
+			}
+		}
+		return best;
 	}
 
 	/** The creature a hit belongs to (a dragon part's dragon). */

@@ -28,9 +28,12 @@ public final class SteamLinkScreen extends Screen {
 			"  - your public CS2 inventory, to unlock your own skins in Counter-Craft",
 			"  - your public Leetify profile, for My CS2 Stats",
 			"",
+			"Items traded to you in the last 7 days Steam shows only to you: Skins Options opens",
+			"that page in your own browser for you to copy and paste in. CC2 reads only what you paste.",
+			"",
 			"Genuine Skins ✓: next to your name while your Steam account is linked and you play",
-			"with your own inventory. Skinchanger Mode or a copied inventory turns it off. It's",
-			"provenance, not a rank, and nobody without it is marked. Each server checks Steam itself.",
+			"with your own inventory. Skinchanger Mode turns it off. It's provenance, not a",
+			"rank, and nobody without it is marked. Each server checks Steam itself.",
 			"",
 			"Unlink any time: CC2 then reads nothing from your account.");
 
@@ -64,7 +67,7 @@ public final class SteamLinkScreen extends Screen {
 		Button inv = Button.builder(Component.literal("Refresh inventory"), b -> SteamLinkClient.refreshInventory()).bounds(cx + 72, y + 26, 132, 20).build();
 		inv.active = linked;
 		inv.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(
-				"Resets your copied inventory and copies your Steam inventory again (skins sold or bought since)."
+				"Copies your Steam inventory again (skins sold or bought since). What you pasted in Skins Options stays."
 						+ (SteamLinkClient.inWorld() ? " This world reads it again for the Genuine Skins tick too." : ""))));
 		addRenderableWidget(inv);
 		addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose()).bounds(cx - 66, y + 26, 132, 20).build());

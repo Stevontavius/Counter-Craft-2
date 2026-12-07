@@ -27,15 +27,18 @@ public final class CcOptionsScreen extends Screen {
 	private static final int TEXT = 0xFFE8E8E8;
 	private static final int DIM = 0xFF8C9096;
 	private static final int ROW = 24;
-	private static final String[] TABS = {"Music & Sounds", "HUD & Gameplay", "Video", "Viewmodel", "Crosshairs", "About"};
-	private static final String[] TAB_TITLES = {"MUSIC & SOUNDS", "HUD & GAMEPLAY", "VIDEO", "VIEWMODEL", "CROSSHAIRS", "ABOUT"};
+	private static final String[] TABS = {"Music & Sounds", "HUD & Gameplay", "Video", "Shaders", "Viewmodel", "Crosshairs", "About"};
+	private static final String[] TAB_TITLES = {"MUSIC & SOUNDS", "HUD & GAMEPLAY", "VIDEO", "SHADERS", "VIEWMODEL", "CROSSHAIRS", "ABOUT"};
 	private static final int VIDEO = 2;
-	private static final int VIEWMODEL = 3;
+	private static final int SHADERS = 3;
+	private static final int VIEWMODEL = 4;
 	/** Opens the crosshair editor instead of a tab. */
-	private static final int CROSSHAIRS = 4;
-	private static final int ABOUT = 5;
+	private static final int CROSSHAIRS = 5;
+	private static final int ABOUT = 6;
 	/** Remembered while the game runs. */
 	private static int tab;
+	/** The name typed for a new shader preset (kept while the page rebuilds). */
+	private static String presetName = "";
 
 	private final Screen parent;
 	/** Row labels of the current tab: text, y (unscrolled), colour, note (spans the row). */
@@ -142,6 +145,7 @@ public final class CcOptionsScreen extends Screen {
 			case 0 -> y = music(y);
 			case 1 -> y = hud(y);
 			case VIDEO -> y = video(y);
+			case SHADERS -> y = shaders(y);
 			case VIEWMODEL -> y = viewmodel(y);
 			case ABOUT -> y = about(y);
 			default -> {
@@ -345,7 +349,8 @@ public final class CcOptionsScreen extends Screen {
 	private int hud(int y) {
 		y = section("HUD", y);
 		y = toggle("Kill Feed / Death Notices", "CS2's death notices in the top right corner", CcOptions.killFeed(), CcOptions::setKillFeed, y);
-		y = toggle("Compass", "A heading strip at the top of the screen, under the player locator bar (off by default)", CcOptions.compass(),
+		y = toggle("Compass", "A heading strip at the top of the screen, with the players Minecraft's locator bar shows as their faces, in its place "
+				+ "(off by default)", CcOptions.compass(),
 				CcOptions::setCompass, y);
 		y = toggle("CS Hotbar Rarity Colours", "Underlines each weapon in the CS hotbar in its finish's rarity colour (Mil-Spec blue, Covert red...)",
 				CcOptions.hotbarRarity(), CcOptions::setHotbarRarity, y);
@@ -354,11 +359,16 @@ public final class CcOptionsScreen extends Screen {
 		label("Paperdoll", y + 6);
 		Button doll = Button.builder(Component.literal(CcOptions.paperdoll().label), b -> {
 			CcOptions.Paperdoll[] all = CcOptions.Paperdoll.values();
-			CcOptions.setPaperdoll(all[(CcOptions.paperdoll().ordinal() + 1) % all.length]);
+			CcOptions.Paperdoll next = CcOptions.paperdoll();
+			do {
+				next = all[(next.ordinal() + 1) % all.length];
+			} while (!next.available()); // (Agent Pose: BETA, -devcc only)
+			CcOptions.setPaperdoll(next);
 			CcOptions.save();
 			b.setMessage(Component.literal(CcOptions.paperdoll().label));
 		}).bounds(controlX(), 0, controlW(), 20).build();
-		doll.setTooltip(Tooltip.create(Component.literal("A still 3D figure of you above your health in survival: your Minecraft skin or your equipped CS2 agent")));
+		doll.setTooltip(Tooltip.create(Component.literal("A still 3D figure of you above your health in survival: your Minecraft skin"
+				+ (dev.countercraft.client.Experimental.on() ? ", your Minecraft skin standing as your agent does (BETA)" : "") + " or your equipped CS2 agent")));
 		place(doll, y);
 		y += ROW;
 		y += 4;
@@ -394,6 +404,17 @@ public final class CcOptionsScreen extends Screen {
 		edge.setTooltip(Tooltip.create(Component.literal(
 				"CS2 movement: which keys stop you walking off a block edge, like sneaking in Minecraft.\nCrouch / Walk / Both / None")));
 		place(edge, y);
+		y += ROW;
+		label("Scroll Wheel", y + 6);
+		Button wheel = Button.builder(Component.literal(MovementSettings.scrollWheel.label), b -> {
+			MovementSettings.scrollWheel = MovementSettings.scrollWheel.next();
+			MovementSettings.save();
+			b.setMessage(Component.literal(MovementSettings.scrollWheel.label));
+		}).bounds(controlX(), 0, controlW(), 20).build();
+		wheel.setTooltip(Tooltip.create(Component.literal(
+				"What the mouse wheel does.\nSwitch Items: Minecraft's hotbar (and CS2's weapon slots).\nJump: every notch is a jump, like CS2's"
+						+ " bind mwheeldown +jump, for bunny hops. Space still jumps; the number keys still switch.")));
+		place(wheel, y);
 		y += ROW;
 		y += 4;
 		y = section("FIRST PERSON", y);
@@ -561,6 +582,28 @@ public final class CcOptionsScreen extends Screen {
 		y = toggle("Agent Shaders", "CS:GO-style lighting on agents (players, ragdolls, the menus' previews) and the guns they hold: shine, "
 				+ "reflections, roughness and normal maps. Off: plain Minecraft shading, same textures. Needs GPU Player Rendering",
 				CcOptions.agentShaders(), CcOptions::setAgentShaders, y);
+		y = section("EFFECTS", y);
+		y = toggle("Tracers on Every Bullet", "A tracer on every bullet. Off: CS2's own frequency, a tracer on every 3rd bullet from rifles "
+				+ "and SMGs (pistols, snipers, shotguns and machine guns have one on each). Silenced weapons never have them",
+				CcOptions.everyTracer(), CcOptions::setEveryTracer, y);
+		boolean holes = dev.countercraft.client.fx.BulletHoles.available();
+		y = toggle("Bullet Holes", holes ? "CS2's bullet holes where your shots (and everyone's) hit blocks, each surface its own (concrete, "
+				+ "wood, metal, glass...). They go when the block changes; the oldest go past 512"
+				: "Your Counter-Craft 2 assets don't have CS2's bullet holes yet: update them with the installer",
+				holes && CcOptions.bulletHoles(), CcOptions::setBulletHoles, y);
+		if (!holes) {
+			placed.getLast().widget().active = false;
+			y = note("Update your CS2 assets with the installer to get bullet holes.", y);
+		}
+		boolean blood = dev.countercraft.client.fx.BloodFx.available();
+		y = toggle("Blood", blood ? "CS2's blood when a player is shot or knifed: the spray out of the hit the way the bullet went, the mist, "
+				+ "and where it lands, its splatter on the ground and the wall behind. Mobs don't bleed"
+				: "Your Counter-Craft 2 assets don't have CS2's blood yet: update them with the installer",
+				blood && CcOptions.blood(), CcOptions::setBlood, y);
+		if (!blood) {
+			placed.getLast().widget().active = false;
+			y = note("Update your CS2 assets with the installer to get blood.", y);
+		}
 		y = section("SKINS", y);
 		y = slider("Pearlescence", 0, 2, 0.05, CcOptions.pearlescence(), v -> Math.round(v * 100) + "%", v -> {
 			CcOptions.setPearlescence((float) v);
@@ -568,7 +611,9 @@ public final class CcOptionsScreen extends Screen {
 		}, y);
 		y = note("Printstream's sheen. 100%: CS2's own strength.", y);
 		y = section("ANTI-ALIASING", y);
-		String why = dev.countercraft.client.gpu.AntiAliasingPass.unavailableReason();
+		// with CC2 Shaders on, the pack does it (this same setting): no Vulkan needed
+		boolean viaShaders = dev.countercraft.client.shaders.CcShaders.enabled();
+		String why = viaShaders ? null : dev.countercraft.client.gpu.AntiAliasingPass.unavailableReason();
 		label("Anti-Aliasing", y + 6);
 		Button aa = Button.builder(Component.literal(why == null ? CcOptions.antiAliasing().label : "Off"), b -> {
 			CcOptions.AntiAliasing[] all = CcOptions.AntiAliasing.values();
@@ -584,8 +629,210 @@ public final class CcOptionsScreen extends Screen {
 		y += ROW;
 		if (why != null) {
 			y = note("Unavailable: hover the button to see why.", y);
+		} else if (viaShaders) {
+			y = note("CC2 Shaders is on: the shader pack does it.", y);
 		}
 		return y;
+	}
+
+	/**
+	 * CC2 Shaders (Counter-Craft 2's own CS:GO-styled shader pack, through Iris): on or off, its presets (a CS:GO map's
+	 * daylight each, and the player's own), and every one of its options (the pack's own list, applied straight away).
+	 * Without Iris: how to get it.
+	 */
+	private int shaders(int y) {
+		y = section("CC2 SHADERS", y);
+		y = note("Counter-Craft 2's own shaders, styled after CS:GO's sunny maps.", y);
+		if (!dev.countercraft.client.shaders.CcShaders.irisInstalled()) {
+			y = note("They need Sodium and Iris: tick \"Sodium + Iris (shaders)\" in the Counter-Craft 2 installer,", y);
+			y = note("or put both mods (from Modrinth) in your mods folder, then restart the game.", y);
+			return y;
+		}
+		y = toggle("CC2 Shaders", "Counter-Craft 2's shader pack, through Iris. Off by default: shaders cost frames",
+				dev.countercraft.client.shaders.CcShaders.enabled(), v -> {
+					dev.countercraft.client.shaders.CcShaders.setEnabled(v);
+					rebuildWidgets();
+				}, y);
+		if (dev.countercraft.client.shaders.CcShaders.vulkan()) {
+			y = note("Iris works on OpenGL only: Options > Video Settings > Graphics API: OpenGL, then restart the game.", y);
+		}
+		String other = dev.countercraft.client.shaders.CcShaders.otherPack();
+		if (other != null) {
+			y = note("In use now: " + other + ". Turning CC2 Shaders on replaces it.", y);
+		}
+		String error = dev.countercraft.client.shaders.CcShaders.enabled() ? dev.countercraft.client.shaders.CcShaders.error() : null;
+		if (error != null) {
+			y = note("The pack didn't load: " + (error.length() > 90 ? error.substring(0, 90) + "..." : error), y);
+		}
+		y = shaderPresets(y);
+		y = shaderUniversal(y);
+		String section = null;
+		for (var o : dev.countercraft.client.shaders.CcShaders.options()) {
+			if (o.name().equals(dev.countercraft.client.shaders.CcShaders.LOOK) || dev.countercraft.client.shaders.CcShaders.universal(o)) {
+				continue; // the presets pick the map style; the universal settings are above
+			}
+			if (!o.section().equals(section)) {
+				section = o.section();
+				y = section(section, y);
+			}
+			y = shaderOption(o, y);
+		}
+		y = button("All Shader Options", "Reset to Defaults", "Every CC2 Shaders option back to the pack's own value", b -> {
+			dev.countercraft.client.shaders.CcShaders.reset();
+			rebuildWidgets();
+		}, y);
+		return y;
+	}
+
+	/** One of the pack's options: a toggle, or a slider through its values. */
+	private int shaderOption(dev.countercraft.client.shaders.CcShaders.Option o, int y) {
+		if (o.toggle()) {
+			return toggle(o.label(), null, Boolean.parseBoolean(dev.countercraft.client.shaders.CcShaders.value(o)), v -> {
+				dev.countercraft.client.shaders.CcShaders.set(o, Boolean.toString(v));
+				rebuildWidgets();
+			}, y);
+		}
+		int index = Math.max(0, o.values().indexOf(dev.countercraft.client.shaders.CcShaders.value(o)));
+		return slider(o.label(), 0, o.values().size() - 1, 1, index, v -> shaderValue(o.name(), o.values().get((int) Math.round(v))),
+				v -> dev.countercraft.client.shaders.CcShaders.set(o, o.values().get((int) Math.round(v))), y);
+	}
+
+	/**
+	 * The Shaders tab's universal settings, which presets leave alone: the quality (a level, or each option) and the
+	 * anti-aliasing (Counter-Craft 2's own setting, the Video tab's: one choice with shaders or without).
+	 */
+	private int shaderUniversal(int y) {
+		y = section("UNIVERSAL SETTINGS", y);
+		y = note("These stay as they are whichever preset you pick.", y);
+		labels.add(new Label("Quality Settings", y + 6, TEXT, false));
+		y += 20;
+		String level = dev.countercraft.client.shaders.CcShaders.qualityLevel();
+		var levels = new ArrayList<>(dev.countercraft.client.shaders.CcShaders.QUALITY_LEVELS.keySet());
+		int gap = 4;
+		int w = (contentW() - gap * (levels.size() - 1)) / levels.size();
+		for (int i = 0; i < levels.size(); i++) {
+			String l = levels.get(i);
+			Button b = Button.builder(Component.literal(l).withColor(l.equals(level) ? ACCENT : 0xFFFFFF), btn -> {
+				dev.countercraft.client.shaders.CcShaders.setQualityLevel(l);
+				status = Component.literal("Shader quality: " + l);
+				rebuildWidgets();
+			}).bounds(contentX() + i * (w + gap), 0, w, 20).build();
+			b.setTooltip(Tooltip.create(Component.literal(switch (l) {
+				case "Low" -> "Small, near shadows; no ambient occlusion or water reflections. The fastest";
+				case "Medium" -> "Small shadows a little further out, ambient occlusion and water reflections";
+				case "High" -> "The pack's own: sharper shadows out to 128 blocks, ambient occlusion and water reflections";
+				default -> "The sharpest shadows, out to 192 blocks, ambient occlusion and water reflections. The slowest";
+			})));
+			place(b, y);
+		}
+		y += ROW;
+		for (var o : dev.countercraft.client.shaders.CcShaders.options()) {
+			if (dev.countercraft.client.shaders.CcShaders.universal(o) && !o.name().equals(dev.countercraft.client.shaders.CcShaders.AA)) {
+				y = shaderOption(o, y);
+			}
+		}
+		y = cycle("Anti-Aliasing", "Counter-Craft 2's anti-aliasing, the same setting as Video > Anti-Aliasing. With CC2 Shaders on, the pack does it. "
+				+ "FXAA: smooths edges on the finished frame (cheap, a little soft). TAA: blends jittered frames over time (smoothest; "
+				+ "the viewmodel isn't included; fast motion can trail briefly)", CcOptions.AntiAliasing.values(), CcOptions::antiAliasing,
+				CcOptions::setAntiAliasing, a -> a.label, y);
+		return y;
+	}
+
+	/**
+	 * The Shaders tab's presets: Biome-Based (the biome you're in picks the map) or one map, the pack's own (a CS:GO map's
+	 * daylight each) in a row, the player's own (apply, delete), and the look now saved as a new one.
+	 */
+	private int shaderPresets(int y) {
+		y = section("PRESETS", y);
+		var current = dev.countercraft.client.shaders.CcShaders.current();
+		boolean biomes = dev.countercraft.client.shaders.CcShaders.biomeBased();
+		List<dev.countercraft.client.shaders.CcShaders.Preset> pack = new ArrayList<>();
+		List<dev.countercraft.client.shaders.CcShaders.Preset> mine = new ArrayList<>();
+		for (var p : dev.countercraft.client.shaders.CcShaders.presets()) {
+			if (!dev.countercraft.client.shaders.CcShaders.BIOME_BASED.equals(p.values().get(dev.countercraft.client.shaders.CcShaders.LOOK))) {
+				(p.builtIn() ? pack : mine).add(p);
+			} else if (!p.builtIn()) {
+				mine.add(p);
+			}
+		}
+		y = toggle("Biome-Based", "The biome you're in picks the map: deserts and badlands Dust II, snow, ice and peaks Nuke, savannas and "
+				+ "beaches Mirage, jungles and swamps Ancient, the rest Cobblestone. Walking from one into another fades between them. "
+				+ "Off: one map everywhere (the buttons below)", biomes, v -> {
+					dev.countercraft.client.shaders.CcShaders.setBiomeBased(v);
+					rebuildWidgets();
+				}, y);
+		String here = biomes ? dev.countercraft.client.shaders.CcShaders.hereName() : null;
+		int gap = 4;
+		int w = (contentW() - gap * (pack.size() - 1)) / Math.max(1, pack.size());
+		for (int i = 0; i < pack.size(); i++) {
+			var p = pack.get(i);
+			// gold: the one in use; soft gold: the one Biome-Based gives where you are
+			int color = p.equals(current) ? ACCENT : p.name().equals(here) ? 0xC8A86A : 0xFFFFFF;
+			Button b = Button.builder(Component.literal(p.name()).withColor(color), btn -> {
+				dev.countercraft.client.shaders.CcShaders.apply(p);
+				status = Component.literal("Shaders: " + p.name());
+				rebuildWidgets();
+			}).bounds(contentX() + i * (w + gap), 0, w, 20).build();
+			b.setTooltip(Tooltip.create(Component.literal("CS:GO's " + p.name() + " daylight: its sun, shade, sky, haze and colour. Your shadow, "
+					+ "ambient occlusion, water reflection and FXAA settings stay as they are")));
+			place(b, y);
+		}
+		y += ROW;
+		for (var p : mine) {
+			labels.add(new Label(p.name(), y + 6, p.equals(current) ? ACCENT : TEXT, false));
+			int half = (controlW() - 4) / 2;
+			place(Button.builder(Component.literal("Apply"), btn -> {
+				dev.countercraft.client.shaders.CcShaders.apply(p);
+				status = Component.literal("Shaders: " + p.name());
+				rebuildWidgets();
+			}).bounds(controlX(), 0, half, 20).build(), y);
+			place(Button.builder(Component.literal("Delete").withColor(0xE07070), btn -> {
+				dev.countercraft.client.shaders.CcShaders.delete(p);
+				status = Component.literal("Deleted the preset \"" + p.name() + "\"");
+				rebuildWidgets();
+			}).bounds(controlX() + half + 4, 0, controlW() - half - 4, 20).build(), y);
+			y += ROW;
+		}
+		String inUse = current != null ? current.name() + (current.builtIn() ? "" : " (yours)")
+				: dev.countercraft.client.shaders.CcShaders.lookName() + ", changed";
+		y = note("In use: " + inUse + (here != null && current != null && !current.builtIn() ? ", Biome-Based" : "")
+				+ (here != null ? " (here: " + here + ")" : "") + (current == null ? ". Save it to keep it as a preset." : ""), y);
+		var name = new net.minecraft.client.gui.components.EditBox(font, contentX(), 0, contentW() - controlW() - 8, 20,
+				Component.literal("Preset name"));
+		name.setMaxLength(24);
+		name.setHint(Component.literal("Name your preset").withColor(DIM));
+		name.setValue(presetName);
+		name.setResponder(v -> presetName = v);
+		place(name, y);
+		Button save = Button.builder(Component.literal("Save as Preset"), btn -> {
+			String why = dev.countercraft.client.shaders.CcShaders.save(presetName);
+			status = Component.literal(why != null ? why : "Saved the preset \"" + presetName.strip() + "\"");
+			if (why == null) {
+				presetName = "";
+			}
+			rebuildWidgets();
+		}).bounds(controlX(), 0, controlW(), 20).build();
+		save.setTooltip(Tooltip.create(Component.literal("Every look option as it's set now (the quality ones stay out), under this name. "
+				+ "A preset of yours with the same name is replaced")));
+		place(save, y);
+		return y + ROW;
+	}
+
+	/** A shader option's value as the slider shows it: degrees, blocks, the shadow map's size, else a percentage. */
+	private static String shaderValue(String name, String value) {
+		double v;
+		try {
+			v = Double.parseDouble(value);
+		} catch (NumberFormatException e) {
+			return value;
+		}
+		return switch (name) {
+			case "sunPathRotation" -> Math.round(v) + "°";
+			case "shadowDistance" -> Math.round(v) + " blocks";
+			case "shadowMapResolution" -> Math.round(v) + " px";
+			case "WARMTH", "SUN_WARMTH" -> (v > 0 ? "+" : "") + Math.round(v * 100) + "%";
+			default -> Math.round(v * 100) + "%";
+		};
 	}
 
 	private void setTab(int t) {
@@ -713,7 +960,7 @@ public final class CcOptionsScreen extends Screen {
 		g.fill(x, y, x + 2, y + b[3], 0xFFE05050);
 		int tx = x + 12;
 		int ty = y + 12;
-		g.text(font, Component.literal("⚠").withStyle(net.minecraft.ChatFormatting.BOLD), tx, ty, 0xFFE05050, false);
+		g.text(font, "⚠", tx, ty, 0xFFE05050, false);
 		g.text(font, WARN_TITLE, tx + 14, ty, 0xFFFFFFFF, false);
 		ty += 14 + 6;
 		for (var line : font.split(WARN_LOSS, b[2] - 24)) {

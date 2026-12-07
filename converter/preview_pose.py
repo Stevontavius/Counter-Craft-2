@@ -94,7 +94,7 @@ def main():
     skins = clip_file.j["skins"]
     # The weapon skeleton is its own root in the clip; in game it rides on the arms' "wpn" bone.
     node_of = {clip_file.node_name(i): i for i in range(len(clip_file.j["nodes"]))}
-    wroot = next(i for i in range(len(clip_file.j["nodes"])) if clip_file.node_name(i).endswith("ak47.vnmskel"))
+    wroot = clip_file.skeletons()["ak47"]
     attach = world[node_of["wpn"]] @ np.linalg.inv(world[node_of["weapon"]])
     parents = clip_file.parents()
 

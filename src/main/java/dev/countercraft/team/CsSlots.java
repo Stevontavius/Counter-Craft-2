@@ -114,7 +114,8 @@ public final class CsSlots {
 
 		@Override
 		public boolean mayPlace(ItemStack stack) {
-			return CsInventory.mayPlace(getContainerSlot(), stack);
+			return CsInventory.mayPlace(getContainerSlot(), stack)
+					&& !(getContainerSlot() == CsInventory.C4 && CsInventory.hasC4(((Inv) container).player, stack, getItem()));
 		}
 
 		@Override
